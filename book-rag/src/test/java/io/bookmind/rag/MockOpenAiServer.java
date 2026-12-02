@@ -7,6 +7,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -14,13 +16,17 @@ import java.util.concurrent.Executors;
  * Minimal OpenAI-compatible test stub backed by the JDK {@link HttpServer}.
  *
  * <p>Keeps the whole test suite fully offline and deterministic: no real API key or network
- * access is required. Supports success, SSE streaming and common failure modes.
+ * access is required. Supports direct chat, sync/stream tool calling, cross-lingual query
+ * expansion retries, SSE streaming and common failure modes.
  */
 final class MockOpenAiServer implements AutoCloseable {
 
     enum Mode {
-        SUCCESS,
-        STREAM,
+        TOOL_THEN_ANSWER,
+        DIRECT_CHAT,
+        CROSS_LINGUAL_RETRY,
+        TOOL_THEN_STREAM,
+        STREAM_DIRECT,
         RATE_LIMIT,
         SERVER_ERROR,
         MALFORMED,
@@ -28,14 +34,16 @@ final class MockOpenAiServer implements AutoCloseable {
     }
 
     static final String MODEL = "mock-model";
+    static final String GREETING = "你好！我是 BookMind 的 AI 伴读助手，可以随时帮你检索和解读本地藏书。";
     static final String ANSWER = "插件隔离通过独立类加载器实现 [1]。";
+    static final String SUSHI_ANSWER = "书中提到 sushi 是经典料理 [1]。";
     static final String DELTA_ONE = "根据书中第一章的定义 [1]，";
     static final String DELTA_TWO = "插件隔离通过独立类加载器实现。";
 
     private final HttpServer server;
     private final ExecutorService executor;
-    private volatile Mode mode = Mode.SUCCESS;
-    private volatile String lastRequestBody = "";
+    private final List<String> requestBodies = new CopyOnWriteArrayList<>();
+    private volatile Mode mode = Mode.TOOL_THEN_ANSWER;
 
     MockOpenAiServer() throws IOException {
         this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -54,7 +62,11 @@ final class MockOpenAiServer implements AutoCloseable {
     }
 
     String lastRequestBody() {
-        return lastRequestBody;
+        return requestBodies.isEmpty() ? "" : requestBodies.get(requestBodies.size() - 1);
+    }
+
+    List<String> allRequestBodies() {
+        return List.copyOf(requestBodies);
     }
 
     void mode(Mode mode) {
@@ -62,35 +74,84 @@ final class MockOpenAiServer implements AutoCloseable {
     }
 
     private void handle(HttpExchange exchange) throws IOException {
-        lastRequestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        requestBodies.add(body);
         switch (mode) {
             case RATE_LIMIT -> respond(exchange, 429, "{\"error\":{\"message\":\"rate limited\"}}");
             case SERVER_ERROR -> respond(exchange, 500, "{\"error\":{\"message\":\"boom\"}}");
             case MALFORMED -> respond(exchange, 200, "{\"choices\":[");
             case TIMEOUT -> {
                 sleep();
-                respond(exchange, 200, syncBody());
+                respond(exchange, 200, syncMessage(ANSWER));
             }
-            case STREAM -> stream(exchange);
-            default -> respond(exchange, 200, syncBody());
+            case DIRECT_CHAT -> respond(exchange, 200, syncMessage(GREETING));
+            case STREAM_DIRECT -> streamDirect(exchange);
+            case TOOL_THEN_STREAM -> handleToolThenStream(exchange, body);
+            case CROSS_LINGUAL_RETRY -> handleCrossLingualRetry(exchange, body);
+            default -> handleToolThenAnswer(exchange, body);
         }
     }
 
-    private void stream(HttpExchange exchange) throws IOException {
+    private void handleToolThenAnswer(HttpExchange exchange, String body) throws IOException {
+        if (!body.contains("\"role\":\"tool\"")) {
+            respond(exchange, 200, syncToolCall("call_search_1", "search_books", "{\\\"query\\\":\\\"插件隔离\\\"}"));
+            return;
+        }
+        respond(exchange, 200, syncMessage(ANSWER));
+    }
+
+    private void handleCrossLingualRetry(HttpExchange exchange, String body) throws IOException {
+        if (!body.contains("call_zh_1")) {
+            respond(exchange, 200, syncToolCall("call_zh_1", "search_books", "{\\\"query\\\":\\\"寿司\\\"}"));
+            return;
+        }
+        if (!body.contains("call_en_2")) {
+            respond(exchange, 200, syncToolCall("call_en_2", "search_books", "{\\\"query\\\":\\\"sushi\\\"}"));
+            return;
+        }
+        respond(exchange, 200, syncMessage(SUSHI_ANSWER));
+    }
+
+    private void handleToolThenStream(HttpExchange exchange, String body) throws IOException {
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream;charset=UTF-8");
+        exchange.sendResponseHeaders(200, 0);
+        try (OutputStream output = exchange.getResponseBody()) {
+            if (!body.contains("\"role\":\"tool\"")) {
+                write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"role\":\"assistant\","
+                        + "\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_s1\",\"type\":\"function\","
+                        + "\"function\":{\"name\":\"search_books\",\"arguments\":\"{\\\"query\\\":\"}}]}}]}\n\n");
+                write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{"
+                        + "\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"插件隔离\\\"}\"}}]}}]}\n\n");
+                write(output, "data: [DONE]\n\n");
+            } else {
+                write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"content\":\""
+                        + DELTA_ONE + "\"}}]}\n\n");
+                write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"content\":\""
+                        + DELTA_TWO + "\"}}]}\n\n");
+                write(output, "data: [DONE]\n\n");
+            }
+        }
+    }
+
+    private void streamDirect(HttpExchange exchange) throws IOException {
         exchange.getResponseHeaders().add("Content-Type", "text/event-stream;charset=UTF-8");
         exchange.sendResponseHeaders(200, 0);
         try (OutputStream output = exchange.getResponseBody()) {
             write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"content\":\""
-                    + DELTA_ONE + "\"}}]}\n\n");
-            write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"content\":\""
-                    + DELTA_TWO + "\"}}]}\n\n");
+                    + GREETING + "\"}}]}\n\n");
             write(output, "data: [DONE]\n\n");
         }
     }
 
-    private String syncBody() {
+    private String syncMessage(String text) {
         return "{\"model\":\"" + MODEL + "\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\""
-                + ANSWER + "\"}}]}";
+                + text + "\"}}]}";
+    }
+
+    private String syncToolCall(String id, String name, String escapedArgs) {
+        return "{\"model\":\"" + MODEL + "\",\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":null,"
+                + "\"tool_calls\":[{\"id\":\"" + id + "\",\"type\":\"function\",\"function\":{\"name\":\""
+                + name + "\",\"arguments\":\"" + escapedArgs + "\"}}]}}]}";
     }
 
     private void respond(HttpExchange exchange, int status, String body) throws IOException {

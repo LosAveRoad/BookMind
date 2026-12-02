@@ -90,10 +90,10 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 - `TxtBookFormatPlugin`：作为内置基础能力，实现同一套 `BookFormatPlugin` 接口并通过 `book-tck`。支持 UTF-8 BOM / 严格 UTF-8 / GB18030 自动回退探测、二进制 NUL 字节损坏识别、`《书名》` 与 `作者：` 元信息提取、中英文章节正则切分，无标题时回退单章 `"全文"`（`chapter:1`）。
 - `LibraryService` & `LibraryStorage`：统一管理内置「默认工作区」（`bookmind.library-dir`）与用户创建的自定义工作区（`WorkspaceRecord`，支持**挂载本机目录路径直接递归扫描**及**浏览器文件夹导入托管至 `data/workspaces/<wsId>/`**）；自动跳过隐藏文件/目录（如 `.git`、`.DS_Store`），按工作区与相对路径派生稳定 `bookId` 并以 SHA-256 指纹做增量扫描；将工作区与书目原子写入 `data/library-index.json`、章节写入 `data/books/<bookId>/chapters.json`；提供防路径穿越的安全上传与删除（移除挂载型外部工作区或其书目时**绝不删除用户本机原目录文件**），在新增、变更、删除或工作区移除时同步调用 `RagService.indexBook / removeBook`。
 
-#### 3.2.3 RAG 切片、检索与伴读编排（`book-rag/src/main/java/io/bookmind/rag/`）
+#### 3.2.3 RAG 切片、检索与 Agentic Tool-Calling 伴读编排（`book-rag/src/main/java/io/bookmind/rag/`）
 - `ChapterChunker`：将 `ParsedBook` 中每个非空白 `Chapter` 按 `DEFAULT_CHUNK_SIZE = 500` 字窗口与 `DEFAULT_OVERLAP = 80` 字重叠步长（`step = chunkSize - overlap`）切分为 `TextChunk`，完整保留 `bookId`、`bookTitle`、`chapterIndex`、`chapterTitle` 与 `locator`。
-- `LuceneBookIndex`：基于 Apache Lucene 9.12（`SmartChineseAnalyzer` 中文分词 + `BM25Similarity`）在 `bookmind.data-dir/lucene-index` 维护持久化索引，支持按 `bookId` 幂等增删、对用户输入执行 `QueryParser.escape` 防语法异常，并返回带高亮摘要与评分的 `List<SearchHit>`。
-- `OpenAiChatClient`、`DefaultRagService` & `RagEngineFactory`：仅通过标准 OpenAI Chat Completions 协议（`POST {baseUrl}/chat/completions`）生成伴读回答，**不提供伪离线拼接回答模式**；同时支持同步 JSON（`ask`）与流式 SSE（`askStream`，借助 `BodyHandlers.ofLines()` 逐行解析并回调 `RagStreamListener`），支持前端传入可选 `history` 多轮追问；由 `BookMindApplication` 通过 `RagEngineFactory.create(...)` 装配为 Spring Bean 并在停机时自动关闭释放 Lucene 索引锁。
+- `LuceneBookIndex`：基于 Apache Lucene 9.12（`SmartChineseAnalyzer` 中文分词 + `BM25Similarity`）在 `bookmind.data-dir/lucene-index` 维护持久化索引，支持按 `bookId` 幂等增删、对用户输入执行 `QueryParser.escape` 防语法异常，对外提供 BM25 全文检索（`search`）、已索引书目与目录列举（`listIndexedBooks`）以及单章有序正文读取（`readChapter`）。
+- `OpenAiChatClient`、`DefaultRagService` & `RagEngineFactory`：基于标准 OpenAI Chat Completions 协议（`POST {baseUrl}/chat/completions`）实现 **Agentic Tool-Calling RAG**（**不提供伪离线拼接回答模式**），向大模型暴露 `list_indexed_books`、`search_books` 与 `read_chapter` 三个本地书库工具并在同步（`completeTurn`）与流式 SSE（`streamTurn`）下均原生解析 `tool_calls`：日常寒暄无需检索直接自然回复；涉及书籍知识时模型自主决定检索词（支持无命中自动换同义词或中英双语关键词二次检索，上限 4 轮），所有命中片段由 `ToolSession` 统一分配 `[1][2]` 引用编号并率先经 `citations` 事件推送前端，再流式输出带引用角标的回答；支持前端传入 `history` 多轮追问，由 `BookMindApplication` 通过 `RagEngineFactory.create(..., llmSettingsService::currentConfig)` 装配实现本机密钥热生效并在停机时自动释放 Lucene 索引锁。
 
 #### 3.2.4 独立 PDF 解析插件（`book-plugin-pdf/src/main/java/io/bookmind/plugin/pdf/`）
 - `PdfBookFormatPlugin`：加载文档前先读取前 8 字节校验 `%PDF-[0-9]\.[0-9]` 签名（防止 PDFBox 对损坏文件头宽容误读），再调用 Apache PDFBox 3（`Loader.loadPDF`）解析元信息与文本；有可用书签大纲（`PDDocumentOutline`）时按书签归组相邻页面并保留前置正文与物理页码 `locator`（`page:N`），无书签时按页切分并保留空白页后的准确物理页码。
@@ -213,7 +213,7 @@ mvn -B -pl book-e2e-tests verify
 
 1. **启动与发现（步骤 1–3）**：`BookMind Server` 启动时触发 `PluginManager.reload()` 扫描 `./plugins/*.jar`，对 `book-plugin-pdf.jar` 预检 ZIP 合法性并创建独立 `PluginClassLoader`，经 `ServiceLoader` 加载 `PdfBookFormatPlugin` 并核验 `spiApiVersion = 1.0`。
 2. **书库扫描与统一解析（步骤 4–8）**：启动初始化或调用 `POST /api/library/scan` / `POST /api/books/upload` 时，`LibraryService` 对 `.txt` 路由至内置 `TxtBookFormatPlugin`，对 `.pdf` 经 `PluginExecutionSandbox` 路由至 `PdfBookFormatPlugin`，获得统一 `ParsedBook`（含 `page:N` locator）后写入本地持久化存储，并调用 `RagService.indexBook` 将章节切块写入 Apache Lucene 索引。
-3. **跨书流式伴读与原文核验（步骤 9–14）**：用户在前端伴读框提问，后端 `POST /api/rag/ask/stream` 先校验输入、确认 `BOOKMIND_LLM_API_KEY` 已配置并用 Lucene BM25 跨书召回 Top-K 原文片段；随后第一时间经 `SseEmitter` 推送 `citations` 事件，再调用 OpenAI 兼容 `/v1/chat/completions`（`"stream": true`）逐块推送 `delta` 与 `done` 事件。用户点击 `[1]` 引用卡片，前端调用 `GET /api/books/{id}/chapters/{idx}` 并定位高亮对应原文。
+3. **跨书流式 Agentic 伴读与原文核验（步骤 9–14）**：用户在前端伴读框提问，后端 `POST /api/rag/ask/stream` 先校验输入与 API Key 配置，随后携带 `list_indexed_books` / `search_books` / `read_chapter` 工具定义调用 OpenAI 兼容 `/v1/chat/completions`（`"stream": true`）。日常寒暄由模型直接流式作答；涉及藏书问答时模型按需调用本地 Lucene 工具（必要时自动改写关键词或扩展中英双语词重试），后端第一时间经 `SseEmitter` 推送已编号的 `citations` 事件，再由模型流式推送 `delta` 与 `done` 事件。用户点击 `[1]` 引用卡片，前端调用 `GET /api/books/{id}/chapters/{idx}` 并定位高亮对应原文。
 
 ### 5.2 关键失败分支设计
 
@@ -344,9 +344,9 @@ data: {"model":"gpt-4o-mini"}
    - **选择理由**：Spring `@ComponentScan` 无法实现“宿主主 JAR 不重打包直接接入外部插件”，而 OSGi 学习与调试成本过高；借鉴 PF4J 的子优先类加载隔离思想自研透明可控底座，配合 `maven-shade-plugin` 打包自包含插件 JAR 与 `maven-enforcer-plugin` 编译期封禁，以最小复杂度实现了真实的编译期 + 运行期双隔离。
    - **代价**：当前不支持运行中动态热卸载（增删或禁用插件需重启服务），且不处理同一插件多个版本并存。
 
-2. **取舍二：Apache Lucene BM25 词法切片召回 vs 外部向量数据库 + 本地大体积 Embedding 模型**
-   - **选择理由**：课程交付要求单机开箱可运行、无复杂外部依赖且提交 ZIP 不超过 500 MB。引入外部向量库会增加部署门槛，引入百兆级本地嵌入模型会显著拖慢 CI 与打包体积。Lucene BM25 + 中文分词仅数 MB、毫秒级响应、对教材与论文中的专业术语匹配精准且测试断言 100% 确定性。
-   - **代价**：对完全不含重叠关键词的同义改写语义召回弱于密集向量检索。
+2. **取舍二：Apache Lucene BM25 + Agentic Tool-Calling（查询改写与跨语扩展）vs 外部向量数据库 + 本地大体积 Embedding 模型**
+   - **选择理由**：课程交付要求单机开箱可运行、无复杂外部依赖且提交 ZIP 不超过 500 MB。引入外部向量库会增加部署门槛，引入百兆级本地嵌入模型会显著拖慢 CI 与打包体积。将毫秒级确定性的 Lucene BM25 检索与章节阅读封装为大模型可自主调用的工具后，既避免了“先死查原句导致打招呼报错”的 Naive RAG 缺陷，又允许模型在检索未命中时自主进行同义词/中英双语改写重试（如中文查不到时改查英文术语），同时保持单机零额外依赖。
+   - **代价**：触发多轮工具调用时会增加 1 次轻量模型规划往返；极端隐喻语义匹配仍可由后续 `v0.2+` Lucene 原生 KNN 混合检索进一步增强。
 
 3. **取舍三：伴读生成仅走 OpenAI 兼容接口（无伪离线回答）+ 测试期本地 `MockOpenAiServer`**
    - **选择理由**：明确划清“本地确定性检索（Lucene）”与“外部大语言模型生成（OpenAI 兼容 API）”的职责边界比用规则硬拼伪离线回答更诚实；未配置 Key 时通过统一错误体清晰引导，同时用 `MockOpenAiServer` 保障 CI 与无 Key 评审环境 100% 可重复验证同步与 SSE 流式全部协议与异常分支。

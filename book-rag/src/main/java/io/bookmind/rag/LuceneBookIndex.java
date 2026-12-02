@@ -19,6 +19,7 @@ import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TermQuery;
@@ -36,10 +37,13 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TreeMap;
 
 /**
  * Local Apache Lucene BM25 index for chapter chunks.
@@ -65,6 +69,8 @@ public class LuceneBookIndex implements Closeable {
             FIELD_CHAPTER_TITLE, 1.2f
     );
     private static final int SNIPPET_MAX_CHARS = 120;
+    private static final int MAX_SCAN_DOCS = 10_000;
+    private static final int MAX_CHAPTER_CHUNKS = 200;
 
     private final Directory directory;
     private final Analyzer analyzer;
@@ -187,6 +193,115 @@ public class LuceneBookIndex implements Closeable {
         }
     }
 
+    /**
+     * Lists indexed books and their chapter outlines for agentic tool discovery.
+     *
+     * @param optionalBookId optional book filter
+     * @return sorted book catalog with ordered chapter summaries
+     */
+    public List<IndexedBookInfo> listIndexedBooks(Optional<String> optionalBookId) {
+        Optional<String> scope = optionalBookId == null ? Optional.empty() : optionalBookId;
+        Query query = scope.isPresent()
+                ? new TermQuery(new Term(FIELD_BOOK_ID, scope.get()))
+                : new MatchAllDocsQuery();
+
+        synchronized (lock) {
+            try (DirectoryReader reader = DirectoryReader.open(writer)) {
+                IndexSearcher searcher = new IndexSearcher(reader);
+                TopDocs topDocs = searcher.search(query, MAX_SCAN_DOCS);
+                Map<String, String> titlesById = new LinkedHashMap<>();
+                Map<String, Map<Integer, IndexedChapterInfo>> chaptersByBook = new LinkedHashMap<>();
+
+                for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
+                    Document doc = searcher.storedFields().document(scoreDoc.doc);
+                    String bookId = doc.get(FIELD_BOOK_ID);
+                    String bookTitle = doc.get(FIELD_BOOK_TITLE);
+                    int chapterIndex = Integer.parseInt(doc.get(FIELD_CHAPTER_INDEX));
+                    String chapterTitle = doc.get(FIELD_CHAPTER_TITLE);
+                    String locator = doc.get(FIELD_LOCATOR);
+
+                    titlesById.putIfAbsent(bookId, bookTitle);
+                    chaptersByBook
+                            .computeIfAbsent(bookId, ignored -> new TreeMap<>())
+                            .putIfAbsent(chapterIndex, new IndexedChapterInfo(chapterIndex, chapterTitle, locator));
+                }
+
+                return titlesById.entrySet().stream()
+                        .sorted(Comparator.comparing(Map.Entry::getValue, String.CASE_INSENSITIVE_ORDER))
+                        .map(entry -> new IndexedBookInfo(
+                                entry.getKey(),
+                                entry.getValue(),
+                                List.copyOf(chaptersByBook.getOrDefault(entry.getKey(), Map.of()).values())
+                        ))
+                        .toList();
+            } catch (IOException e) {
+                throw new RagException(RagErrorCode.INDEX_ERROR, "Failed to list indexed books", e);
+            }
+        }
+    }
+
+    /**
+     * Reads ordered text chunks of one indexed chapter up to {@code maxChars}.
+     *
+     * @param bookId       target book identifier
+     * @param chapterIndex zero-based chapter index
+     * @param maxChars     maximum characters to return
+     * @return reconstructed chapter excerpt when present
+     */
+    public Optional<ChapterExcerpt> readChapter(String bookId, int chapterIndex, int maxChars) {
+        if (bookId == null || bookId.isBlank() || chapterIndex < 0 || maxChars <= 0) {
+            return Optional.empty();
+        }
+        BooleanQuery query = new BooleanQuery.Builder()
+                .add(new TermQuery(new Term(FIELD_BOOK_ID, bookId.trim())), BooleanClause.Occur.FILTER)
+                .add(new TermQuery(new Term(FIELD_CHAPTER_INDEX, Integer.toString(chapterIndex))),
+                        BooleanClause.Occur.FILTER)
+                .build();
+
+        synchronized (lock) {
+            try (DirectoryReader reader = DirectoryReader.open(writer)) {
+                IndexSearcher searcher = new IndexSearcher(reader);
+                TopDocs topDocs = searcher.search(query, MAX_CHAPTER_CHUNKS);
+                if (topDocs.scoreDocs.length == 0) {
+                    return Optional.empty();
+                }
+
+                List<Document> docs = new ArrayList<>(topDocs.scoreDocs.length);
+                for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
+                    docs.add(searcher.storedFields().document(scoreDoc.doc));
+                }
+                docs.sort(Comparator.comparingInt(doc -> parseChunkOrder(doc.get(FIELD_CHUNK_ID))));
+
+                Document first = docs.get(0);
+                StringBuilder text = new StringBuilder();
+                for (Document doc : docs) {
+                    String chunkText = doc.get(FIELD_TEXT);
+                    if (chunkText == null || chunkText.isBlank()) {
+                        continue;
+                    }
+                    if (!text.isEmpty()) {
+                        text.append('\n');
+                    }
+                    text.append(chunkText);
+                    if (text.length() >= maxChars) {
+                        break;
+                    }
+                }
+                String content = text.length() <= maxChars ? text.toString() : text.substring(0, maxChars);
+                return Optional.of(new ChapterExcerpt(
+                        first.get(FIELD_BOOK_ID),
+                        first.get(FIELD_BOOK_TITLE),
+                        chapterIndex,
+                        first.get(FIELD_CHAPTER_TITLE),
+                        first.get(FIELD_LOCATOR),
+                        content
+                ));
+            } catch (IOException e) {
+                throw new RagException(RagErrorCode.INDEX_ERROR, "Failed to read indexed chapter", e);
+            }
+        }
+    }
+
     @Override
     public void close() throws IOException {
         synchronized (lock) {
@@ -199,6 +314,21 @@ public class LuceneBookIndex implements Closeable {
                     directory.close();
                 }
             }
+        }
+    }
+
+    private static int parseChunkOrder(String chunkId) {
+        if (chunkId == null) {
+            return 0;
+        }
+        int lastColon = chunkId.lastIndexOf(':');
+        if (lastColon < 0 || lastColon == chunkId.length() - 1) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(chunkId.substring(lastColon + 1));
+        } catch (NumberFormatException ignored) {
+            return 0;
         }
     }
 
@@ -250,5 +380,21 @@ public class LuceneBookIndex implements Closeable {
 
     private String abbreviate(String text) {
         return text.length() <= SNIPPET_MAX_CHARS ? text : text.substring(0, SNIPPET_MAX_CHARS);
+    }
+
+    public record IndexedChapterInfo(int chapterIndex, String chapterTitle, String locator) {
+    }
+
+    public record IndexedBookInfo(String bookId, String bookTitle, List<IndexedChapterInfo> chapters) {
+    }
+
+    public record ChapterExcerpt(
+            String bookId,
+            String bookTitle,
+            int chapterIndex,
+            String chapterTitle,
+            String locator,
+            String text
+    ) {
     }
 }
