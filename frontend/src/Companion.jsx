@@ -79,11 +79,21 @@ function HighlightedExcerpt({ text }) {
   });
 }
 
+function renderInlineFormatting(text, keyPrefix) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((segment, idx) => {
+    const bold = /^\*\*([^*]+)\*\*$/.exec(segment);
+    if (bold) {
+      return <strong key={`${keyPrefix}-b-${idx}`}>{bold[1]}</strong>;
+    }
+    return <React.Fragment key={`${keyPrefix}-t-${idx}`}>{segment}</React.Fragment>;
+  });
+}
+
 function answerWithCitations(content, citations, onOpenCitation) {
   return content.split(/(\[\d+\])/g).map((part, index) => {
     const match = /^\[(\d+)\]$/.exec(part);
     const citation = match ? citations.find((item) => item.refNumber === Number(match[1])) : null;
-    if (!citation) return <React.Fragment key={index}>{part}</React.Fragment>;
+    if (!citation) return <React.Fragment key={index}>{renderInlineFormatting(part, index)}</React.Fragment>;
     return (
       <button
         key={index}
