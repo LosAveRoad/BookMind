@@ -28,6 +28,7 @@ import {
   saveCompanionStore
 } from './companionStorage.js';
 import GrokBot from './components/GrokBot.jsx';
+import MarkdownAnswer from './components/MarkdownAnswer.jsx';
 import GradientText from './components/reactbits/GradientText.jsx';
 import ShinyText from './components/reactbits/ShinyText.jsx';
 import SpotlightCard from './components/reactbits/SpotlightCard.jsx';
@@ -56,9 +57,9 @@ const MODE_TABS = [
 ];
 
 const STARTERS = [
-  '这本书的核心论点是什么？',
-  'RAG 为什么要强制引用原文？',
-  '用一个比喻解释这一章'
+  '书里怎么介绍寿司的？',
+  '如何防御间接提示注入与缓存雪崩？',
+  'RAG 为什么要强制引用原文？'
 ];
 
 const TURN_MOTION = {
@@ -76,35 +77,6 @@ function HighlightedExcerpt({ text }) {
       return <mark key={index} className="excerpt-mark">{match[1]}</mark>;
     }
     return <React.Fragment key={index}>{part}</React.Fragment>;
-  });
-}
-
-function renderInlineFormatting(text, keyPrefix) {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((segment, idx) => {
-    const bold = /^\*\*([^*]+)\*\*$/.exec(segment);
-    if (bold) {
-      return <strong key={`${keyPrefix}-b-${idx}`}>{bold[1]}</strong>;
-    }
-    return <React.Fragment key={`${keyPrefix}-t-${idx}`}>{segment}</React.Fragment>;
-  });
-}
-
-function answerWithCitations(content, citations, onOpenCitation) {
-  return content.split(/(\[\d+\])/g).map((part, index) => {
-    const match = /^\[(\d+)\]$/.exec(part);
-    const citation = match ? citations.find((item) => item.refNumber === Number(match[1])) : null;
-    if (!citation) return <React.Fragment key={index}>{renderInlineFormatting(part, index)}</React.Fragment>;
-    return (
-      <button
-        key={index}
-        type="button"
-        className="answer-ref"
-        title={`跳转到 ${citation.bookTitle} ${citation.locator}`}
-        onClick={() => onOpenCitation(citation)}
-      >
-        {part}
-      </button>
-    );
   });
 }
 
@@ -691,10 +663,14 @@ export default function Companion({
                     <span className="turn-role">模型回答</span>
                     {message.content
                       ? (
-                        <p className="answer-text">
-                          {answerWithCitations(message.content, message.citations || [], onOpenCitation)}
-                          {message.streaming && <span className="stream-caret" aria-hidden="true" />}
-                        </p>
+                        <div className="answer-markdown">
+                          <MarkdownAnswer
+                            content={message.content}
+                            citations={message.citations || []}
+                            streaming={Boolean(message.streaming)}
+                            onOpenCitation={onOpenCitation}
+                          />
+                        </div>
                       )
                       : message.streaming
                         ? <p className="answer-streaming"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>正在检索原文并生成回答…</p>
@@ -759,7 +735,7 @@ export default function Companion({
               )}
               <div className="search-results">
                 {!hits.length && !searching && (
-                  <p className="search-hint">纯本地 Lucene BM25 检索，不依赖模型服务。命中的原文会高亮显示并支持一键定位。</p>
+                  <p className="search-hint">本地 Lucene BM25 + 向量语义混合检索（支持中英跨语言，例如搜「寿司」召回 sushi），不依赖模型服务。命中的原文会高亮显示并支持一键定位。</p>
                 )}
                 {hits.map((hit, index) => (
                   <EvidenceCard
@@ -778,7 +754,7 @@ export default function Companion({
         <aside className="evidence-panel" aria-label="本地原文证据">
           <header>
             <h3>原文证据</h3>
-            <span className="evidence-badge">本地 Lucene</span>
+            <span className="evidence-badge">BM25 + 向量</span>
           </header>
           <p className="evidence-hint">以下片段来自本地书库检索，不是模型生成内容。</p>
           {askError && mode === 'ask' && (

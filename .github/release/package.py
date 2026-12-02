@@ -23,7 +23,10 @@ def package(output):
         "plugins/book-plugin-pdf.jar": plugin,
         **{name: ROOT / name for name in (
             "LICENSE", "NOTICE", "bin/bookmind.sh", "bookmind.bat",
-            "samples/books/sample-oss-guide.txt", "samples/books/sample-rag-handbook.pdf",
+            "samples/books/sample-oss-guide.txt",
+            "samples/books/sample-rag-handbook.pdf",
+            "samples/books/sample-backend-agent-notes.txt",
+            "samples/books/sample-semantic-cuisine-notes.txt",
         )},
     }
     output.mkdir(parents=True, exist_ok=True)
@@ -52,7 +55,7 @@ Linux 或 macOS 在解压目录运行 `sh BookMind/bin/bookmind.sh`。
 待服务启动后，用浏览器打开 http://localhost:8080，按 Ctrl+C 停止。
 默认端口被占用时，可在启动前设置环境变量 `BOOKMIND_PORT`。
 
-随包提供 TXT 和 PDF 两份样书。阅读和检索可离线使用，AI 问答另需配置模型服务。
+随包提供 4 份精选样例书（含 TXT 技术与跨语言英文笔记及 PDF 检索手册），内置预计算多语种向量索引。阅读与 BM25 + 向量混合检索（支持如搜「寿司」命中英文 sushi）可离线使用，AI 问答另需配置模型服务。
 """
     (output / "RELEASE.md").write_text(record, encoding="utf-8")
     print(f"{archive}  SHA-256 {checksum}")

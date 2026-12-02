@@ -73,6 +73,20 @@ public class DefaultRagService implements RagService, Closeable {
         return index.search(query, optionalBookId, topK);
     }
 
+    /**
+     * @return {@code "HYBRID_BM25_KNN"} when dense vector search is enabled, otherwise {@code "BM25_ONLY"}
+     */
+    public String retrievalMode() {
+        return index.vectorSearchEnabled() ? "HYBRID_BM25_KNN" : "BM25_ONLY";
+    }
+
+    /**
+     * @return names of active embedding providers backing vector KNN retrieval
+     */
+    public List<String> activeEmbeddingProviders() {
+        return index.activeEmbeddingProviders();
+    }
+
     @Override
     public RagAnswer ask(RagAskRequest request) {
         Objects.requireNonNull(request, "request must not be null");
@@ -228,7 +242,8 @@ public class DefaultRagService implements RagService, Closeable {
                         "列出当前本地书库中所有已索引的书籍、bookId 与章节目录，便于了解藏书或定位章节。",
                         listBooksParams),
                 toolSpec(mapper, TOOL_SEARCH_BOOKS,
-                        "使用本地 Lucene BM25 全文检索书库原文片段，返回带 [序号] 的可引用证据。",
+                        "使用本地 Lucene 混合检索（BM25 关键词 + 稠密向量语义 KNN + RRF 融合）检索书库原文片段，"
+                                + "支持中英跨语言语义召回，返回带 [序号] 的可引用证据。",
                         searchParams),
                 toolSpec(mapper, TOOL_READ_CHAPTER,
                         "读取指定书籍某一章节的正文内容并生成引用编号，适合总结章节或细读上下文。",

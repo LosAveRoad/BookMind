@@ -18,10 +18,16 @@ function stripMarkTags(value) {
 }
 
 export function extractCitationKeyword(citation) {
-  const explicit = String(citation?.searchKeyword || '').trim();
-  if (explicit) return explicit;
-
   const raw = String(citation?.rawExcerpt || citation?.excerpt || citation?.snippet || '');
+  const plain = stripMarkTags(raw).replace(/^[\s.…]+|[\s.…]+$/g, '');
+  const explicit = String(citation?.searchKeyword || '').trim();
+  if (explicit) {
+    const isCrossLingual = Boolean(plain)
+      && (/[\u4e00-\u9fff]/.test(explicit) !== /[\u4e00-\u9fff]/.test(plain))
+      && !plain.toLowerCase().includes(explicit.toLowerCase());
+    if (!isCrossLingual) return explicit;
+  }
+
   const adjacentMarked = raw.match(/(?:<mark>[^<]+<\/mark>)+/gi);
   if (adjacentMarked?.length) {
     const joined = adjacentMarked
@@ -31,7 +37,6 @@ export function extractCitationKeyword(citation) {
     if (joined) return joined;
   }
 
-  const plain = stripMarkTags(raw).replace(/^[\s.…]+|[\s.…]+$/g, '');
   if (!plain) return '';
   const firstSegment = plain
     .split(/\r?\n+/)

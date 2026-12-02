@@ -91,6 +91,12 @@ def verify_endpoints(port):
     check(hit, "Missing PDF search hit on page 2")
     chapter = json.loads(get(f"/api/books/{pdf_id}/chapters/{hit['chapterIndex']}"))
     check("蓝鹭校验词" in chapter["content"], "Missing PDF chapter text")
+    sushi_hits = json.loads(get("/api/rag/search?" + urlencode({"q": "寿司"})))
+    check(
+        sushi_hits and sushi_hits[0]["bookTitle"] == "World Culinary Craft Notes"
+        and sushi_hits[0]["locator"] == "chapter:1",
+        f"Cross-lingual vector search for 寿司 failed: {sushi_hits!r}",
+    )
 
 
 if __name__ == "__main__":

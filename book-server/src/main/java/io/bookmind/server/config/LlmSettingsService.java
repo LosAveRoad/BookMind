@@ -2,6 +2,7 @@ package io.bookmind.server.config;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.bookmind.rag.EmbeddingConfig;
 import io.bookmind.rag.OpenAiConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +58,21 @@ public class LlmSettingsService {
                 ? override.timeoutSeconds()
                 : base.getTimeoutSeconds();
         return new OpenAiConfig(baseUrl, apiKey, model, Duration.ofSeconds(timeoutSeconds));
+    }
+
+    public synchronized EmbeddingConfig currentEmbeddingConfig() {
+        BookMindProperties.RagProperties base = properties.getRag();
+        OpenAiConfig chat = currentConfig();
+        String baseUrl = firstNonBlank(base.getEmbeddingBaseUrl(), chat.baseUrl(), OpenAiConfig.DEFAULT_BASE_URL);
+        String apiKey = firstNonBlank(base.getEmbeddingApiKey(), chat.apiKey(), "");
+        String model = firstNonBlank(base.getEmbeddingModel(), "");
+        return new EmbeddingConfig(
+                baseUrl,
+                apiKey,
+                model,
+                base.getEmbeddingDimensions(),
+                chat.timeout()
+        );
     }
 
     public synchronized LlmSettingsView getView() {
