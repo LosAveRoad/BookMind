@@ -26,10 +26,10 @@
 
 ### 核心亮点
 
-- **开箱即用的私人书架与阅读器**：内置 TXT 编码容错与智能分章解析，扫描本地文件夹即可在浏览器浏览书架、切换目录、在线阅读。
-- **跨书精准溯源的 AI 伴读**：核心基于 **Apache Lucene BM25** 构建毫秒级本地全文切片索引，结合 **OpenAI 兼容接口**（支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama）输出带 `[1][2]` 引用角标的伴读回答，界面严格区分「模型回答」与「原文引用证据」，点击引用直达原文章节。
-- **编译期 + 运行期双重物理隔离插件生态**：独立扩展模块 `book-plugin-pdf`（基于 Apache PDFBox）仅依赖零三方依赖的 `book-spi`，由 Maven Enforcer 编译期封禁对核心模块的依赖；运行期将独立插件 JAR 放入 `./plugins/` 重启即生效——**无需修改核心源码、无需重打包宿主主 JAR**，同时解锁书架 PDF 阅读与跨书 RAG 伴读。
-- **故障隔离与确定性边界**：坏文件、加密 PDF、不兼容 SPI 版本、插件超时或未配置 LLM API Key 均被隔离为规范错误码，绝不拖垮宿主和其他书籍。
+- **开箱即用的私人书架与阅读器**：内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析，扫描或网页上传即可在浏览器浏览书架、切换目录、记忆进度与书签并在线阅读。
+- **跨书精准溯源的流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文切片索引，结合 **OpenAI 兼容接口**（支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama）通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 实时输出带 `[1][2]` 引用角标的伴读回答；界面配备 Grok Bot 风格伴读交互并严格区分「模型回答」与「原文引用证据」，点击引用直达原文章节并高亮。
+- **编译期 + 运行期双重物理隔离插件生态**：独立扩展模块 `book-plugin-pdf`（基于 Apache PDFBox 3）仅以 `provided` 依赖零三方依赖的 `book-spi`，由 Maven Enforcer 编译期封禁对核心模块的依赖；运行期将独立插件 JAR 放入 `./plugins/` 重启即生效——**无需修改核心源码、无需重打包宿主主 JAR（SHA-256 零变化）**，同时解锁书架 PDF 阅读与跨书 RAG 伴读。
+- **故障隔离与确定性边界**：坏文件、加密 PDF、纯扫描空文本 PDF、不兼容 SPI 版本、插件超时或未配置 LLM API Key 均被隔离为规范错误码，绝不拖垮宿主和其他书籍。
 
 ### 本次明确不做（范围边界）
 
@@ -40,9 +40,9 @@
 
 ### 仓库状态与托管说明
 
-- **当前阶段**：已完成多模块工程脚手架、公开 `book-spi` 契约、`book-tck` 契约测试基类、CI 流水线、系统设计初稿与 4 人小 PR 协作规范（`AGENTS.md`），正按小 PR 节奏持续迭代至 `v0.1.0`。
-- **仓库地址**：https://github.com/LosAveRoad/BookMind（公开仓库，GitHub Actions CI 与 PR Review 记录均可直接访问核验）
-- **开源借鉴声明**：本项目全部代码由团队原创编写，架构设计借鉴了 [Komga](https://github.com/gotson/komga)（MIT）、[PF4J](https://github.com/pf4j/pf4j)（Apache-2.0）、[Apache Lucene](https://github.com/apache/lucene)（Apache-2.0）与 [LangChain4j](https://github.com/langchain4j/langchain4j)（Apache-2.0），详见 [NOTICE](NOTICE) 与 [设计文档第 2.3 节](docs/DESIGN.md#23-开源架构借鉴与裁剪说明)。
+- **当前状态**：已完成全部核心业务、独立 PDF 扩展、黑盒隔离 E2E 测试、现代 React 前端与跨平台发行打包验证（`v0.1.0` 发布就绪）。
+- **仓库地址**：https://github.com/LosAveRoad/BookMind（公开仓库，GitHub Actions CI、Issue 与 PR Review 记录均可直接访问核验）
+- **开源借鉴声明**：本项目全部代码由本组 4 位成员原创编写，架构设计借鉴了 [Komga](https://github.com/gotson/komga)（MIT）、[PF4J](https://github.com/pf4j/pf4j)（Apache-2.0）、[Apache Lucene](https://github.com/apache/lucene)（Apache-2.0）与 [LangChain4j](https://github.com/langchain4j/langchain4j)（Apache-2.0），详见 [NOTICE](NOTICE) 与 [设计文档第 2.3 节](docs/DESIGN.md#23-开源架构借鉴与裁剪说明)。
 
 ---
 
@@ -52,7 +52,7 @@
   <img src="docs/images/architecture.png" alt="BookMind Architecture" width="96%" />
 </p>
 
-完整模块划分、公开 SPI 方法签名、故障隔离时序图与设计取舍详见系统设计文档：**[docs/DESIGN.docx](docs/DESIGN.docx)**（协作源稿见 [docs/DESIGN.md](docs/DESIGN.md)）。
+完整模块划分、公开 SPI 方法签名、14 个 REST 与 Streamable HTTP 接口、故障隔离时序图与设计取舍详见系统设计文档：**[docs/DESIGN.docx](docs/DESIGN.docx)**（Markdown 源稿见 [docs/DESIGN.md](docs/DESIGN.md)）。
 
 ---
 
@@ -64,7 +64,7 @@
 | --- | --- | --- |
 | JDK | **21 LTS** | 运行与编译后端及插件必需 |
 | Apache Maven | **3.9+** | 多模块构建、Checkstyle、Enforcer 与测试 |
-| Node.js | **22+** | 仅开发与构建 `frontend/` 需要；最终发行 JAR 运行无需 Node.js |
+| Node.js | **22+** | 仅开发与构建 `frontend/` 需要；最终发行包运行无需 Node.js |
 
 > macOS Homebrew 用户若未将 OpenJDK 21 设为默认 `java`，请先执行：
 > ```bash
@@ -75,25 +75,32 @@
 ### 构建与验证（在仓库根目录执行）
 
 ```bash
-# 1. 构建并测试前端（React + Vite + Vitest）
-cd frontend && npm install && npm test && npm run build && cd ..
+# 1. 构建并测试前端（React + Vite + Vitest），并将静态产物放入 Spring Boot 资源目录
+cd frontend && npm ci && npm test && npm run build && cd ..
+rm -rf book-server/src/main/resources/static && mkdir -p book-server/src/main/resources/static
+cp -R frontend/dist/* book-server/src/main/resources/static/
 
-# 2. 编译全部 Java 模块，执行单元测试、Checkstyle、Enforcer 与独立插件打包
+# 2. 编译全部 Java 模块，执行单元测试、黑盒隔离 E2E 测试、Checkstyle 与 Enforcer
 mvn -B verify
 ```
 
-### 本地运行服务（在仓库根目录执行）
+### 本地运行服务
 
-**使用发行包**：从成功的 GitHub Actions 构建下载 `bookmind-release` 制品，解开制品后，
-将其中的 `BookMind.zip` 完整解压到可写目录。安装 Java 21 后，Windows 双击
-`BookMind/bookmind.bat`，Linux 或 macOS 在解压目录运行 `sh BookMind/bin/bookmind.sh`。
-看到服务启动成功后，打开 `http://localhost:8080`。发行包自带 TXT、PDF 样书和 PDF 插件。
-使用同目录下的 `RELEASE.md` 核对 ZIP 的 SHA-256 和对应提交。
+**方式一：使用独立发行包（推荐，零 IDE 与零 Node.js 依赖）**
 
-**从源码启动**：
+从已验证的发行包（`release/BookMind.zip` 或 GitHub Actions `bookmind-release` 制品）完整解压到可写目录。安装 Java 21 后：
+- **Windows**：双击 `BookMind/bookmind.bat`；
+- **Linux / macOS**：在解压目录执行 `sh BookMind/bin/bookmind.sh`。
+
+待终端提示启动完成后，打开 `http://localhost:8080`。发行包自带 TXT、PDF 两份样书及外部 `plugins/book-plugin-pdf.jar`。可使用并列目录的 `release/RELEASE.md` 核对 ZIP 的 SHA-256、最终 Commit 与版本 Tag。
+
+**方式二：从源码目录直接启动（在仓库根目录执行）**
 
 ```bash
-# 可选：按需设置 OpenAI 兼容伴读接口环境变量（绝不要把真实 Key 提交进 Git，参考 .env.example）
+# 可选：放入独立构建的 PDF 插件以启用 PDF 解析能力
+cp book-plugin-pdf/target/book-plugin-pdf-0.1.0-SNAPSHOT.jar ./plugins/
+
+# 可选：设置 OpenAI 兼容伴读接口环境变量（绝不要把真实 Key 提交进 Git，参考 .env.example）
 export BOOKMIND_LLM_BASE_URL="https://api.openai.com/v1"
 export BOOKMIND_LLM_API_KEY="your-api-key"
 export BOOKMIND_LLM_MODEL="gpt-4o-mini"
@@ -108,13 +115,11 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
 {"status":"UP","service":"BookMind","spiApiVersion":"1.0","llmConfigured":false,"llmModel":"gpt-4o-mini"}
 ```
 
-> 正式发行物的独立运行命令与 SHA-256 校验记录见仓库外并列的 `release/RELEASE.md`（将在版本冻结发布时生成）。
-
 ---
 
 ## 核心与扩展
 
-- **核心与公开契约**：`book-spi`（零第三方依赖）定义 `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginErrorCode` 与 `SpiVersion`；`book-server` 负责书库管理、内置 TXT 分章解析及基于 `URLClassLoader + ServiceLoader` 的外部插件隔离底座；`book-rag` 负责 Lucene BM25 切片检索与 OpenAI 兼容伴读编排。详细契约见 [docs/DESIGN.docx](docs/DESIGN.docx)。
+- **核心与公开契约**：`book-spi`（零第三方依赖）定义 `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginErrorCode` 与 `SpiVersion`；`book-server` 负责书库管理、内置 TXT 分章解析及基于子优先 `PluginClassLoader` + `ServiceLoader` + `PluginExecutionSandbox` 的外部插件隔离底座；`book-rag` 负责 `ChapterChunker` + Apache Lucene BM25 检索与 OpenAI 兼容流式伴读编排。详细契约见 [docs/DESIGN.docx](docs/DESIGN.docx)。
 - **独立构建 PDF 扩展插件**（在仓库根目录执行，`-am` 仅联动契约模块 `book-spi`/`book-tck`，完全不编译 `book-server` 与 `book-rag`）：
   ```bash
   mvn -B -pl book-plugin-pdf -am package
@@ -122,15 +127,14 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
   产物为自包含胖 JAR（打包 Apache PDFBox，自动排除 `provided` 范围的 `book-spi`）：`book-plugin-pdf/target/book-plugin-pdf-0.1.0-SNAPSHOT.jar`。
 - **接入与禁用方式**（需要重启服务，**无需重新打包核心 `book-server`**）：
   - **接入**：将上述插件 JAR 复制到宿主外部的 `./plugins/` 目录后重启服务；
-  - **禁用**：移除 `./plugins/` 下对应 JAR，或在 `application.yml` / 环境变量中将 `pdf-pdfbox` 加入 `bookmind.disabled-plugins` 后重启。
-- **核心源码零修改核验方法**：
+  - **禁用**：移除 `./plugins/` 下对应 JAR，或在 `application.yml` / 环境变量 `BOOKMIND_DISABLED_PLUGINS=pdf-pdfbox` 中将其加入 `bookmind.disabled-plugins` 后重启。
+- **核心源码零修改与主 JAR 字节不变核验方法**：
   ```bash
   # 1. 核验 book-plugin-pdf 模块被 Enforcer 禁止依赖宿主核心（触发 forbid-host-dependencies 规则）
   mvn -B -pl book-plugin-pdf -am validate
 
-  # 2. 核验接入/移除插件前后宿主核心代码与主 JAR 字节完全不变
-  git diff -- book-server book-rag
-  shasum -a 256 book-server/target/book-server-0.1.0-SNAPSHOT.jar
+  # 2. 运行黑盒端到端集成测试，自动验证接入/禁用前后宿主 JAR SHA-256 100% 字节不变
+  mvn -B -pl book-e2e-tests verify
   ```
 
 ---
@@ -143,39 +147,46 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
   cd frontend && npm test && cd ..
   ```
 - **三类核心行为覆盖**：
-  - **正常处理**：SPI 版本兼容校验、内置 TXT 分章与 Lucene BM25 跨书检索精确断言、Spring Boot `/api/health` 与书库/伴读主流程、前端视图交互单测；
-  - **边界与失败处理**：损坏/加密/空文本 PDF 映射为规范 `PluginErrorCode`、未配置 Key 与模拟上游超时/429/500 返回规范 `RagErrorCode`（测试期通过本地 `MockOpenAiServer` 复现，不依赖外网与真实 Key）；
-  - **扩展接入与隔离**：内置与 PDF 插件均继承 `book-tck` 抽象契约测试套件；`book-e2e-tests` 黑盒验证外部插件 JAR 加载、禁用与故障隔离。
-- **故意引入小错误演示（Mutation Demo）**：由 Role 2 在 `PR-R2` 中固化具体行号与复现步骤（例如故意偏移 `ChapterChunker` 的 `locator` 编号，运行 `mvn -pl book-rag test` 观察精确溯源断言立即失败，恢复后通过）。
+  - **正常处理**：`SpiVersionTest`、`TxtBookFormatPluginTest`（继承 `book-tck`）、`ChapterChunkerTest`、`LuceneBookIndexTest`（精确断言命中书名/章节 `locator`/BM25 排序）、`DefaultRagServiceTest`（借助本地 `MockOpenAiServer` 验证同步与 SSE 流式事件）、`LibraryServiceTest`、`RestApiIntegrationTest`、`RagStreamControllerTest` 及前端 8 套 Vitest 单测；
+  - **边界与失败处理**：`PdfBoundaryTest`（加密、纯图片扫描件、文件头损坏与页码定位）、`PluginManagerTest`（动态编译外部 JAR 验证 SPI `2.0` 不兼容、配置禁用、损坏 JAR、异常/超时沙箱隔离）、未配置 `BOOKMIND_LLM_API_KEY` 与上游 429/500/超时统一映射；
+  - **扩展接入与隔离**：`ExternalPluginIsolationIT` 真正启动打包后的宿主 JAR，黑盒验证「无插件仅 TXT → 放入外部 `pdf.jar` 后书架与 Lucene 检索同步命中 `page:2`“蓝鹭校验词”且宿主 JAR SHA-256 不变 → 禁用插件返回 `PLUGIN_DISABLED` → 放入坏插件 JAR 与损坏 PDF 仍不影响健康书籍」。
+- **故意引入小错误演示（Mutation Demo，可现场复现）**：
+  1. 在 [ChapterChunker.java](book-rag/src/main/java/io/bookmind/rag/ChapterChunker.java#L90) 第 90 行临时将 `int step = chunkSize - overlap;` 改为 `int step = chunkSize;`（模拟切片丢失重叠窗口）；
+  2. 在仓库根目录执行 `mvn -B -pl book-rag -Dtest=ChapterChunkerTest test`，`longChapterIsSplitIntoOverlappingWindows` 会立刻红字失败（断言 3 个重叠切片数量与 80 字符重叠边界不匹配）；
+  3. 恢复为 `int step = chunkSize - overlap;` 后重新执行同一命令，测试恢复全绿。
 - **基础质量检查与 CI**：
-  - **基础检查**：Maven Checkstyle（规则见 [config/checkstyle/checkstyle.xml](config/checkstyle/checkstyle.xml)）+ Maven Enforcer（JDK 21 / Maven 3.9 与插件依赖隔离规则），执行 `mvn -B verify` 自动运行；
-  - **CI 配置**：[.github/workflows/ci.yml](.github/workflows/ci.yml)（PR 与 `main` 推送自动触发前后端全量构建、测试与检查）；真实绿色 Run 链接将在首个 PR 合并后补充于此。
+  - **基础检查**：Maven Checkstyle（规则见 [config/checkstyle/checkstyle.xml](config/checkstyle/checkstyle.xml)，0 违例门禁）+ Maven Enforcer（强制 JDK ≥ 21、Maven ≥ 3.9 及 `book-plugin-pdf` 封禁宿主依赖），执行 `mvn -B verify` 自动校验；
+  - **CI 配置**：[.github/workflows/ci.yml](.github/workflows/ci.yml)，自动执行 `Frontend Build & Test` → `Backend Build, Checkstyle, Enforcer, Tests & Release Package` → `Start extracted ZIP on ubuntu-latest & windows-latest`（四项全链路冒烟）；
+  - **真实绿色运行记录**：PR #13 全套 4 项跨平台构建与双系统解压启动冒烟运行记录 [Run #46602549805](https://github.com/LosAveRoad/BookMind/actions/runs/46602549805)（[全部 CI 记录](https://github.com/LosAveRoad/BookMind/actions)）。
 
 ---
 
 ## 协作与贡献入口
 
 - **最小协作规则**：
-  1. 本项目按 4 个独立角色分工（Role 1 前端 / Role 2 RAG / Role 3 图书管理与核心 / Role 4 独立 PDF 插件与 CI/CD），完整 AI 协作规范、初始化角色认领与小 PR 清单见 **[AGENTS.md](AGENTS.md)**；
-  2. 所有改动均通过“Issue/PR 说明 → `feat/r<角色>-<缩写>-<简名>` 分支 → 小 PR → 环状交叉 Review → 修改复核 → CI 绿灯后合并至 `main`”；
-  3. 严禁直接推送 `main`，严禁“LGTM”敷衍审查，且 Role 4 全程严禁修改 `book-server/` 与 `book-rag/`；每个 PR 须经至少 1 位指定审查人核验后由审查人或维护者批准合并。
-- **代表性 PR / Review 记录**（随开发迭代如实补充）：
+  1. 项目按 4 个独立角色分工（Role 1 前端 / Role 2 RAG / Role 3 图书管理与核心 / Role 4 独立 PDF 插件与 CI/CD），完整 AI 协作规范、初始化角色认领与小 PR 路线图见 **[AGENTS.md](AGENTS.md)**；
+  2. 常规改动走“Issue/PR 说明 → 特性分支 → PR → 审查复核 → CI 绿灯 → 合并至 `main`”，由仓库维护者与指定审查人共同把关；
+  3. Role 4 开发独立扩展全程遵循“不修改 `book-server` / `book-rag` 核心扩展路径、仅依赖 `book-spi` 契约”原则（联调期间在 PR #12 针对 Issue #6 修复了旧书库同步与 `RagEngineFactory` 装配，并由全仓单测与 E2E 验证）。
+- **代表性 PR / Review 记录**：
 
 | PR 编号 | 作者 | 审查人 | 审查关注点与具体意见 | 处理结果与复核 Commit |
 | --- | --- | --- | --- | --- |
-| *待补充* | | | *示例：Role 4 审 Role 3 的 `book-spi` 契约提出封面 MIME/错误码边界建议* | *待补充* |
-| *待补充* | | | *示例：Role 3 审 Role 4 的 PDF 插件指出加密/损坏边界异常封装遗漏* | *待补充* |
+| [PR #13](https://github.com/LosAveRoad/BookMind/pull/13) | `123aaa258` | `LosAveRoad` | 提交 `CHANGES_REQUESTED`（审查 Commit `cd1667c`）：指出 CI run #45953159449 中 `actions/upload-artifact@v4` 禁止 `../release/` 相对路径导致 `release-smoke` 跨平台启动验证被跳过，要求改用 `${{ runner.temp }}/bookmind-release` 并实跑 Ubuntu/Windows 冒烟 | 作者推送 `dcddd53` 修复 artifact 路径，并合并最新 `main` 后顺带修复前端 `readerStorage.test.js`（`3b52e61`）与 Windows 首次 PDF 字体缓存超时（`3c0288f`）；[CI Run #46602549805](https://github.com/LosAveRoad/BookMind/actions/runs/46602549805) 四项全绿后由 `LosAveRoad` 复核 `APPROVED` 并合并（`5033b19`） |
+| [Issue #6](https://github.com/LosAveRoad/BookMind/issues/6) / [PR #12](https://github.com/LosAveRoad/BookMind/pull/12) | `123aaa258` | `LosAveRoad` | `LosAveRoad` 发起 Issue #6 追踪 `BookMindApplication` 替换 `BootstrapRagService` 为 `RagEngineFactory` 并释放 Lucene 索引锁；`123aaa258` 在 PR #12（`b7fde21`、`1ab88c8`）完成接线并编写黑盒隔离 E2E 测试 | 全量 E2E 与 CI 通过后合入 `main`（`787bc60`）并关闭 Issue #6 |
+| [Issue #8](https://github.com/LosAveRoad/BookMind/issues/8) / [PR #9](https://github.com/LosAveRoad/BookMind/pull/9) | `Azilea-zy` | `LosAveRoad` | `LosAveRoad` 发现离线 Python 文档生成脚本拉高仓库非项目语言占比，提交 Issue #8 列出受影响文件清单 | `Azilea-zy` 提交 PR #9（`ba3b5e4`）清理脚本及 `.gitignore`/`AGENTS.md` 引用，CI 通过后合并（`e20b47d`） |
 
 ---
 
 ## 成员贡献与 AI 核验
 
-| 姓名/学号 | 负责角色 | 本人实质改动及 Commit/PR | 审查他人的改动及结果 | 关键决策与 AI 核验 |
+> 注：下表已汇总真实 GitHub 账号、PR/Commit 与各成员在 PR 中记录的 AI 核验依据；提交最终压缩包前请 4 位成员将「姓名/学号」列补填为真实姓名与学号。
+
+| 姓名/学号（GitHub） | 负责角色 | 本人实质改动及 Commit/PR | 审查他人的改动及结果 | 关键决策与 AI 核验 |
 | --- | --- | --- | --- | --- |
-| 成员 1（待填） | Role 1：前端（`frontend/`） | 待随 `PR-F1..F4` 填写 | 待填写审查的 PR 与具体意见 | 待填写：1 条关键 AI 建议、采纳/修正、实际验证方式与结论 |
-| 成员 2（待填） | Role 2：RAG（`book-rag/`） | 待随 `PR-R1..R4` 填写 | 待填写审查的 PR 与具体意见 | 待填写：1 条关键 AI 建议、采纳/修正、实际验证方式与结论 |
-| 成员 3（待填） | Role 3：图书管理 & 核心（`book-spi/tck/server`） | 待随 `PR-S1..S4` 填写 | 待填写审查的 PR 与具体意见 | 待填写：1 条关键 AI 建议、采纳/修正、实际验证方式与结论 |
-| 成员 4（待填） | Role 4：独立 PDF 插件 & CI/CD（`book-plugin-pdf/e2e/.github`） | 待随 `PR-P1..P4` 填写 | 待填写审查的 PR 与具体意见 | 待填写：1 条关键 AI 建议、采纳/修正、实际验证方式与结论 |
+| 待填姓名/学号（`xuhaitao0115`） | Role 1：前端（`frontend/`） | 提交完整 React + Vite 书架、在线阅读器、Grok Bot 流式伴读、React Bits 组件、插件管理页、8 套 Vitest 单测及联调脚本 `verify-backend.mjs`（Commit `ae8a539`） | 对照 `docs/DESIGN.md` 第 6.1 节核对 14 个后端 REST/SSE 接口并编写 `frontend/scripts/verify-backend.mjs` 做端到端联调验收 | 采用 AI 辅助搭建 React Bits 与 SSE 流式读取器；通过 Vitest 全套单测及 `verify-backend.mjs` 验证引用角标跳转与错误态展示（`readerStorage.test.js` 的局部 stub 边界问题在 PR #13 中由队友 `3b52e61` 协助补强并通过 CI） |
+| 待填姓名/学号（`Azilea-zy`） | Role 2：RAG（`book-rag/`） | 完成 [PR #5](https://github.com/LosAveRoad/BookMind/pull/5)（`138c8f5`、`03b4414`、`b439ba4`、`24db849`：切片器、Lucene BM25 中文索引、OpenAI 同步/SSE 客户端、`DefaultRagService`、`RagEngineFactory` 及 30 项单测 + `MockOpenAiServer`）及 [PR #9](https://github.com/LosAveRoad/BookMind/pull/9)（Issue #8 清理） | 审查并落实 Issue #8 清单、并在 PR #5 中面向 Role 1/Role 3 明确 `RagAnswer` 证据分离与 `RagEngineFactory` 接线约定 | 采纳 AI 建议采用 Lucene `SmartChineseAnalyzer` + `QueryParser.escape` 防特殊字符崩溃及 JDK `HttpClient` `BodyHandlers.ofLines()` 逐行解析 SSE；通过 `LuceneBookIndexTest`（9 用例）与 `MockOpenAiServer` 覆盖 429/超时/畸形 JSON/空 Key 实测验证通过 |
+| 待填姓名/学号（`LosAveRoad`） | Role 3：图书管理 & 核心（`book-spi/tck/server`） | 初始化多模块工程、SPI 契约与设计文档（`15a5a4b`、`6c47cb6`），完成 [PR #1](https://github.com/LosAveRoad/BookMind/pull/1)（`PluginManager` 隔离底座）、[PR #2](https://github.com/LosAveRoad/BookMind/pull/2)（内置 TXT 解析 + TCK）、[PR #3](https://github.com/LosAveRoad/BookMind/pull/3)（书库持久化与 RAG 同步）、[PR #4](https://github.com/LosAveRoad/BookMind/pull/4)（14 个 REST & SSE API） | 审查 [PR #13](https://github.com/LosAveRoad/BookMind/pull/13) 发现 `upload-artifact@v4` 路径违规并提交 `CHANGES_REQUESTED`，复核修订后 `APPROVED` 合并；复核合并 PR #5、#10、#11 | 核验 `PluginClassLoader.getResources` 必须按单 JAR 隔离 `META-INF/services/io.bookmind.spi.BookFormatPlugin` 且需预检损坏 JAR；通过 `PluginTestJarBuilder` 动态编译真实外部 JAR 在 `PluginManagerTest` 中实测验证子优先隔离与故障沙箱通过 |
+| 待填姓名/学号（`123aaa258`） | Role 4：独立 PDF 插件 & CI/CD（`book-plugin-pdf/e2e/.github`） | 完成 [PR #10](https://github.com/LosAveRoad/BookMind/pull/10)（PDFBox 书签/分页解析 + TCK）、[PR #11](https://github.com/LosAveRoad/BookMind/pull/11)（文件头校验、边界测试与中英文样书）、[PR #12](https://github.com/LosAveRoad/BookMind/pull/12)（黑盒隔离 E2E + Issue #6 接线）、[PR #13](https://github.com/LosAveRoad/BookMind/pull/13)（独立发行包与 Ubuntu/Windows 双平台冒烟 CI） | 在 PR #13 联调中审查发现并修复前端 `readerStorage.test.js` 的全局 `localStorage` 污染问题（`3b52e61`），以及 Windows 首次加载 PDFBox 字体缓存超时问题（`3c0288f`） | 用 AI 辅助构造“文件头损坏但页树完好”的回归 PDF 用例，核验发现修复前 PDFBox 仍会误读正文，补充前置 `%PDF-` 校验后精准返回 `CORRUPTED_FILE`；并通过 Ubuntu/Windows 两次独立解压启动与 SHA-256 校验确认发行包可用 |
 
 ---
 
@@ -191,14 +202,15 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
 
 | 依赖项目 | 用途 | 许可证 | 需履行的许可义务 |
 | --- | --- | --- | --- |
-| Spring Boot 3.3.5 | 宿主 Web 服务与配置管理（`book-server`） | Apache-2.0 | 保留版权与 `NOTICE` 声明 |
+| Spring Boot 3.3.5 | 宿主 Web 服务、静态资源托管与配置管理（`book-server`） | Apache-2.0 | 保留版权与 `NOTICE` 声明 |
 | Apache Lucene 9.12.0 | 本地中文分词与 BM25 全文检索引擎（`book-rag`） | Apache-2.0 | 保留版权与 `NOTICE` 声明 |
 | Apache PDFBox 3.0.3 | 独立 PDF 格式解析插件（`book-plugin-pdf`） | Apache-2.0 | 保留版权与 `NOTICE` 声明 |
 | JUnit 5 / AssertJ | 单元测试与契约断言（`test` 范围） | EPL-2.0 / Apache-2.0 | 仅测试期依赖，保留许可声明 |
-| React 18 / Vite / Vitest | Web 阅读与伴读前端界面（`frontend`） | MIT | 在发行说明/静态包中保留版权与 MIT 声明 |
+| React 18 / Vite 5 / Vitest | Web 阅读与伴读前端界面及前端测试（`frontend`） | MIT | 在发行说明/静态包中保留版权与 MIT 声明 |
+| lucide-react 1.84 / motion 14.14 | 前端图标库与动效组件（`frontend`） | ISC / MIT | 在 `NOTICE` 与发行包中保留许可归属 |
 
 ### 已知限制
 
-1. `book-plugin-pdf` 仅支持包含可选中文本层的 PDF，不支持图片扫描件 OCR；
+1. `book-plugin-pdf` 仅支持包含可选中文本层的 PDF，不支持图片扫描件 OCR，且当前未渲染 PDF 缩略封面（`cover` 返回 `Optional.empty()`）；
 2. 增删或禁用 `./plugins/` 目录中的外部插件后需重启服务生效；
 3. AI 伴读回答需要用户在运行环境中配置可用的 OpenAI 兼容 API（未配置时仅开放书架阅读与本地 Lucene 全文检索，不生成伪离线回答）。
