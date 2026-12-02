@@ -69,15 +69,15 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 
 ### 3.1 模块总览与团队职责映射
 
-| 模块目录 | 归属角色 | 实现状态 | 核心职责 | 关键对外接口 / 产物 |
+| 模块目录 | 归属角色与成员 | 实现状态 | 核心职责 | 关键对外接口 / 产物 |
 | --- | --- | --- | --- | --- |
-| `book-spi/` | Role 3 | **已实现并验证** | 定义不可变公开插件契约、错误码与语义化 SPI 版本校验 | `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginException`、`SpiVersion` |
-| `book-tck/` | Role 3 | **已实现并验证** | 提供可复用的抽象契约测试套件，约束所有内置与外部格式插件行为 | `AbstractBookFormatPluginContractTest` |
-| `book-server/` | Role 3 | **已实现并验证** | Spring Boot 3 主应用、外部插件隔离底座、内置 TXT 解析、多工作区书库、本机模型配置持久化与 21 个 REST/SSE 接口 | `BookMindApplication`、`PluginManager`、`TxtBookFormatPlugin`、`LibraryService`、`LlmSettingsService`、`BookController`、`WorkspaceController`、`LlmSettingsController`、`RagController` |
-| `book-rag/` | Role 2 | **已实现并验证** | 章节切片、Apache Lucene 9.12 BM25 + 原生 KNN 向量混合检索（RRF 融合，内置 Colab 预计算 `BAAI/bge-m3` 向量包与可选实时 `/v1/embeddings` 客户端）、Agentic Tool-Calling 同步/流式伴读与严格溯源编排 | `RagService`、`ChapterChunker`、`LuceneBookIndex`、`EmbeddingProvider`、`PrecomputedEmbeddingProvider`、`OpenAiEmbeddingClient`、`OpenAiChatClient`、`DefaultRagService`、`RagEngineFactory` |
-| `book-plugin-pdf/` | Role 4 | **已实现并验证** | 基于 Apache PDFBox 3 的独立 PDF 格式解析插件（文件头校验、大纲/分页提取、加密/扫描件容错） | `PdfBookFormatPlugin`、`META-INF/services/...`、独立 Shade 插件 JAR |
-| `book-e2e-tests/` | Role 4 | **已实现并验证** | 外部 JAR 黑盒端到端集成测试（验证无插件、热接入、主 JAR SHA-256 不变、禁用、坏插件隔离） | `ExternalPluginIsolationIT`、`PackagedHost`、`FaultPlugin` |
-| `frontend/` | Role 1 | **已实现并验证** | React 18 + Vite + JS 单页阅读与伴读客户端（发布期编译入 Spring Boot 静态目录） | `Bookshelf.jsx`、`Reader.jsx`、`Companion.jsx`、`Plugins.jsx`、`GrokBot.jsx`、`reactbits/*`、`ragStream.js` |
+| `book-spi/` | Role 3（黄裴宜 `2024302021115`） | **已实现并验证** | 定义不可变公开插件契约、错误码与语义化 SPI 版本校验 | `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginException`、`SpiVersion` |
+| `book-tck/` | Role 3（黄裴宜 `2024302021115`） | **已实现并验证** | 提供可复用的抽象契约测试套件，约束所有内置与外部格式插件行为 | `AbstractBookFormatPluginContractTest` |
+| `book-server/` | Role 3（黄裴宜 `2024302021115`） | **已实现并验证** | Spring Boot 3 主应用、外部插件隔离底座、内置 TXT 解析、多工作区书库、本机模型配置持久化与 21 个 REST/SSE 接口 | `BookMindApplication`、`PluginManager`、`TxtBookFormatPlugin`、`LibraryService`、`LlmSettingsService`、`BookController`、`WorkspaceController`、`LlmSettingsController`、`RagController` |
+| `book-rag/` | Role 2（张馨月 `2024302111300`） | **已实现并验证** | 章节切片、Apache Lucene 9.12 BM25 + 原生 KNN 向量混合检索（RRF 融合，内置 Colab 预计算 `BAAI/bge-m3` 向量包与可选实时 `/v1/embeddings` 客户端）、Agentic Tool-Calling 同步/流式伴读与严格溯源编排 | `RagService`、`ChapterChunker`、`LuceneBookIndex`、`EmbeddingProvider`、`PrecomputedEmbeddingProvider`、`OpenAiEmbeddingClient`、`OpenAiChatClient`、`DefaultRagService`、`RagEngineFactory` |
+| `book-plugin-pdf/` | Role 4（马士帅 `2024302111260`） | **已实现并验证** | 基于 Apache PDFBox 3 的独立 PDF 格式解析插件（文件头校验、大纲/分页提取、加密/扫描件容错） | `PdfBookFormatPlugin`、`META-INF/services/...`、独立 Shade 插件 JAR |
+| `book-e2e-tests/` | Role 4（马士帅 `2024302111260`） | **已实现并验证** | 外部 JAR 黑盒端到端集成测试（验证无插件、热接入、主 JAR SHA-256 不变、禁用、坏插件隔离） | `ExternalPluginIsolationIT`、`PackagedHost`、`FaultPlugin` |
+| `frontend/` | Role 1（许海涛 `2024302111406`） | **已实现并验证** | React 18 + Vite + JS 单页阅读与伴读客户端（发布期编译入 Spring Boot 静态目录） | `Bookshelf.jsx`、`Reader.jsx`、`Companion.jsx`、`MarkdownAnswer.jsx`、`Plugins.jsx`、`GrokBot.jsx`、`reactbits/*`、`ragStream.js` |
 
 ### 3.2 各核心子系统详细职责
 
