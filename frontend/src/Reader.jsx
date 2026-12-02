@@ -1,21 +1,51 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import { getBook, getChapter, getChapters } from './api.js';
 import Icon from './Icon.jsx';
-import { readReaderPosition, writeReaderPosition } from './readerStorage.js';
+import { readReaderPosition, readReaderPrefs, writeReaderPosition, writeReaderPrefs } from './readerStorage.js';
+
+const THEMES = [
+  { id: 'paper', label: '暖纸' },
+  { id: 'clean', label: '素白' },
+  { id: 'night', label: '夜读' }
+];
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function HighlightedText({ text, keyword }) {
-  if (!keyword) return text;
-  const parts = text.split(new RegExp(`(${escapeRegExp(keyword)})`, 'gi'));
-  return parts.map((part, index) => part.toLowerCase() === keyword.toLowerCase()
-    ? <mark key={index}>{part}</mark>
-    : <React.Fragment key={index}>{part}</React.Fragment>);
+function buildSearchRegex(keyword, flexibleWhitespace = false) {
+  const escaped = escapeRegExp(keyword);
+  const pattern = flexibleWhitespace ? escaped.replace(/\s+/g, '\\s+') : escaped;
+  return new RegExp(`(${pattern})`, 'gi');
 }
 
-export default function Reader({ book, onBackToShelf, target = null }) {
+function resolveHighlightMatcher(content, keyword) {
+  if (!keyword) return { regex: null, count: 0 };
+  const literalRegex = buildSearchRegex(keyword, false);
+  const literalMatches = content.match(literalRegex);
+  if (literalMatches?.length) {
+    return { regex: literalRegex, count: literalMatches.length };
+  }
+  if (/\s/.test(keyword)) {
+    const flexRegex = buildSearchRegex(keyword, true);
+    const flexMatches = content.match(flexRegex);
+    if (flexMatches?.length) {
+      return { regex: flexRegex, count: flexMatches.length };
+    }
+  }
+  return { regex: literalRegex, count: 0 };
+}
+
+function HighlightedText({ text, regex }) {
+  if (!regex) return text;
+  const parts = text.split(regex);
+  return parts.map((part, index) => (index % 2 === 1
+    ? <mark key={index}>{part}</mark>
+    : <React.Fragment key={index}>{part}</React.Fragment>));
+}
+
+export default function Reader({ book, onBackToShelf, onAskBook, target = null }) {
   const [detail, setDetail] = useState(book);
   const [chapters, setChapters] = useState([]);
   const [chapterIndex, setChapterIndex] = useState(0);
@@ -28,10 +58,19 @@ export default function Reader({ book, onBackToShelf, target = null }) {
   const [keywordInput, setKeywordInput] = useState('');
   const [keyword, setKeyword] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  const [prefs, setPrefs] = useState(() => readReaderPrefs());
   const contentRef = useRef(null);
   const pendingPosition = useRef(null);
   const targetLocator = target?.locator;
   const targetKeyword = target?.keyword || '';
+
+  function updatePrefs(patch) {
+    setPrefs((current) => {
+      const next = { ...current, ...patch };
+      writeReaderPrefs(next);
+      return next;
+    });
+  }
 
   function restoreScroll(position) {
     const element = contentRef.current;
@@ -136,14 +175,27 @@ export default function Reader({ book, onBackToShelf, target = null }) {
     return () => cancelAnimationFrame(frame);
   }, [chapter, keyword]);
 
+  const content = chapter?.content || '';
+  const { regex: highlightRegex, count: matchCount } = useMemo(
+    () => resolveHighlightMatcher(content, keyword),
+    [content, keyword]
+  );
+
   if (!book) {
-    return <section className="reader-empty"><Icon name="book" size={38} /><span className="eyebrow">PR-F2 · READER</span><h2>选择一本书，开始阅读</h2><p>从书架进入后，这里会记住你的章节与阅读位置。</p><button className="primary-button" type="button" onClick={onBackToShelf}>返回书架选书</button></section>;
+    return (
+      <section className="reader-empty">
+        <Icon name="book" size={38} />
+        <span className="eyebrow">IMMERSIVE READER</span>
+        <h2>选择一本书，开始安静阅读</h2>
+        <p>从工作区书架进入后，这里会自动记忆你的章节、书签与阅读排版偏好。</p>
+        <button className="primary-button" type="button" onClick={onBackToShelf}>返回书架选书</button>
+      </section>
+    );
   }
 
   const currentSummary = chapters[chapterIndex];
   const title = detail?.title || book.title;
-  const content = chapter?.content || '';
-  const matchCount = keyword ? content.toLowerCase().split(keyword.toLowerCase()).length - 1 : 0;
+  const workspaceName = detail?.workspaceName || book.workspaceName || '';
   const paragraphs = content.split(/\r?\n+/).filter((paragraph) => paragraph.trim());
 
   function handleScroll(event) {
@@ -163,22 +215,159 @@ export default function Reader({ book, onBackToShelf, target = null }) {
   return (
     <div className="reader-view">
       <section className="reader-heading">
-        <div><button className="back-button" type="button" onClick={onBackToShelf}>← 返回书架</button><span className="eyebrow">NOW READING</span><h2>{title}</h2><p>{detail?.author || book.author || '未知作者'} · {String(detail?.format || book.format).toUpperCase()} · 共 {chapters.length || detail?.chapterCount || 0} 章</p></div>
-        <div className="reader-percent"><strong>{percent}%</strong><span>当前章阅读进度</span></div>
+        <div>
+          <button className="back-button" type="button" onClick={onBackToShelf}>← 返回书架</button>
+          <div className="reader-eyebrow-row">
+            <span className="eyebrow">NOW READING</span>
+            {workspaceName && <span className="workspace-chip">{workspaceName}</span>}
+          </div>
+          <h2>{title}</h2>
+          <p>{detail?.author || book.author || '未知作者'} · {String(detail?.format || book.format).toUpperCase()} · 共 {chapters.length || detail?.chapterCount || 0} 章</p>
+        </div>
+        <div className="reader-heading-right">
+          {onAskBook && (
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => onAskBook(detail || book)}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span>AI 伴读此书</span>
+            </button>
+          )}
+          <div className="reader-percent">
+            <strong>{percent}%</strong>
+            <span>当前章阅读进度</span>
+          </div>
+        </div>
       </section>
       <div className="reader-progress-track" aria-label={`当前章阅读进度 ${percent}%`}><span style={{ width: `${percent}%` }} /></div>
 
       <div className="reader-layout">
         <aside className="chapter-sidebar">
           <div className="chapter-sidebar-title"><h3>目录</h3><span>{chapters.length} 章</span></div>
-          <nav className="chapter-list" aria-label="章节目录">{chapters.map((item, index) => <button type="button" key={`${item.locator}-${index}`} className={index === chapterIndex ? 'chapter-link active' : 'chapter-link'} aria-current={index === chapterIndex ? 'true' : undefined} disabled={bookLoading} onClick={() => selectChapter(index)}><span>{String(index + 1).padStart(2, '0')}</span><span><strong>{item.title}</strong><small>{item.locator}</small></span></button>)}</nav>
-          <div className="bookmark-panel"><button className="secondary-button" type="button" disabled={!chapter || chapterLoading} onClick={saveBookmark}><Icon name="book" size={16} />保存当前书签</button>{bookmark && <button className="bookmark-link" type="button" onClick={() => selectChapter(bookmark.chapterIndex, bookmark)}><span>返回书签</span><strong>第 {bookmark.chapterIndex + 1} 章 · {bookmark.scrollTop}px</strong></button>}</div>
+          <nav className="chapter-list" aria-label="章节目录">
+            {chapters.map((item, index) => (
+              <button
+                type="button"
+                key={`${item.locator}-${index}`}
+                className={index === chapterIndex ? 'chapter-link active' : 'chapter-link'}
+                aria-current={index === chapterIndex ? 'true' : undefined}
+                disabled={bookLoading}
+                onClick={() => selectChapter(index)}
+              >
+                <span>{String(index + 1).padStart(2, '0')}</span>
+                <span><strong>{item.title}</strong><small>{item.locator}</small></span>
+              </button>
+            ))}
+          </nav>
+          <div className="bookmark-panel">
+            <button className="secondary-button" type="button" disabled={!chapter || chapterLoading} onClick={saveBookmark}>
+              <Icon name="book" size={16} />保存当前书签
+            </button>
+            {bookmark && (
+              <button className="bookmark-link" type="button" onClick={() => selectChapter(bookmark.chapterIndex, bookmark)}>
+                <span>返回书签</span>
+                <strong>第 {bookmark.chapterIndex + 1} 章 · {bookmark.scrollTop}px</strong>
+              </button>
+            )}
+          </div>
         </aside>
 
-        <section className="reading-panel">
-          <header className="reading-toolbar"><div><span className="chapter-locator">{chapter?.locator || currentSummary?.locator || 'LOCATOR'}</span><h3>{chapter?.title || currentSummary?.title || '正在准备正文'}</h3></div><form className="reader-search" onSubmit={(event) => { event.preventDefault(); setKeyword(keywordInput.trim()); }}><label><span className="sr-only">在本章查找关键词</span><input value={keywordInput} onChange={(event) => setKeywordInput(event.target.value)} placeholder="在本章查找" /></label><button className="secondary-button" type="submit">查找</button></form></header>
-          {keyword && <div className="reader-search-result" role="status"><span>{matchCount ? `找到 ${matchCount} 处“${keyword}”` : `本章未找到“${keyword}”`}</span><button className="text-button" type="button" onClick={() => { setKeyword(''); setKeywordInput(''); }}>清除高亮</button></div>}
-          {error ? <div className="reader-error" role="alert"><Icon name="alert" size={28} /><h3>正文暂时无法加载</h3><p>{error.message}</p><button className="secondary-button" type="button" onClick={() => setReloadKey((value) => value + 1)}>重新加载</button></div> : bookLoading || chapterLoading ? <div className="reader-loading" role="status">正在加载章节正文…</div> : !chapters.length ? <div className="reader-error"><Icon name="book" size={28} /><h3>本书没有可用章节</h3><p>请返回书架重新扫描或检查文件解析结果。</p></div> : <div className="reader-content" ref={contentRef} onScroll={handleScroll} tabIndex={0} data-locator={chapter?.locator}><article>{paragraphs.map((paragraph, index) => <p key={index}><HighlightedText text={paragraph} keyword={keyword} /></p>)}</article><footer className="chapter-pagination"><button className="secondary-button" type="button" disabled={chapterIndex === 0} onClick={() => selectChapter(chapterIndex - 1)}>上一章</button><span>第 {chapterIndex + 1} / {chapters.length} 章</span><button className="secondary-button" type="button" disabled={chapterIndex === chapters.length - 1} onClick={() => selectChapter(chapterIndex + 1)}>下一章</button></footer></div>}
+        <section className={`reading-panel theme-${prefs.theme}`}>
+          <header className="reading-toolbar">
+            <div>
+              <span className="chapter-locator">{chapter?.locator || currentSummary?.locator || 'LOCATOR'}</span>
+              <h3>{chapter?.title || currentSummary?.title || '正在准备正文'}</h3>
+            </div>
+            <div className="reading-toolbar-controls">
+              <div className="reader-appearance" aria-label="阅读排版设置">
+                <button
+                  type="button"
+                  className="appearance-btn"
+                  aria-label="减小字号"
+                  disabled={prefs.fontSize <= 14}
+                  onClick={() => updatePrefs({ fontSize: Math.max(14, prefs.fontSize - 1) })}
+                >
+                  A-
+                </button>
+                <span className="appearance-size">{prefs.fontSize}</span>
+                <button
+                  type="button"
+                  className="appearance-btn"
+                  aria-label="增大字号"
+                  disabled={prefs.fontSize >= 22}
+                  onClick={() => updatePrefs({ fontSize: Math.min(22, prefs.fontSize + 1) })}
+                >
+                  A+
+                </button>
+                <div className="theme-pills" role="group" aria-label="阅读背景">
+                  {THEMES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={prefs.theme === item.id ? 'theme-pill active' : 'theme-pill'}
+                      aria-pressed={prefs.theme === item.id}
+                      onClick={() => updatePrefs({ theme: item.id })}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <form className="reader-search" onSubmit={(event) => { event.preventDefault(); setKeyword(keywordInput.trim()); }}>
+                <label>
+                  <span className="sr-only">在本章查找关键词</span>
+                  <input value={keywordInput} onChange={(event) => setKeywordInput(event.target.value)} placeholder="在本章查找" />
+                </label>
+                <button className="secondary-button" type="submit">查找</button>
+              </form>
+            </div>
+          </header>
+
+          {keyword && (
+            <div className="reader-search-result" role="status">
+              <span>{matchCount ? `找到 ${matchCount} 处“${keyword}”` : `本章未找到“${keyword}”`}</span>
+              <button className="text-button" type="button" onClick={() => { setKeyword(''); setKeywordInput(''); }}>清除高亮</button>
+            </div>
+          )}
+
+          {error ? (
+            <div className="reader-error" role="alert">
+              <Icon name="alert" size={28} />
+              <h3>正文暂时无法加载</h3>
+              <p>{error.message}</p>
+              <button className="secondary-button" type="button" onClick={() => setReloadKey((value) => value + 1)}>重新加载</button>
+            </div>
+          ) : bookLoading || chapterLoading ? (
+            <div className="reader-loading" role="status">正在加载章节正文…</div>
+          ) : !chapters.length ? (
+            <div className="reader-error">
+              <Icon name="book" size={28} />
+              <h3>本书没有可用章节</h3>
+              <p>请返回书架重新扫描或检查文件解析结果。</p>
+            </div>
+          ) : (
+            <div
+              className="reader-content"
+              ref={contentRef}
+              onScroll={handleScroll}
+              tabIndex={0}
+              data-locator={chapter?.locator}
+              style={{ '--reader-font-size': `${prefs.fontSize}px` }}
+            >
+              <article>
+                {paragraphs.map((paragraph, index) => (
+                  <p key={index}><HighlightedText text={paragraph} regex={highlightRegex} /></p>
+                ))}
+              </article>
+              <footer className="chapter-pagination">
+                <button className="secondary-button" type="button" disabled={chapterIndex === 0} onClick={() => selectChapter(chapterIndex - 1)}>上一章</button>
+                <span>第 {chapterIndex + 1} / {chapters.length} 章</span>
+                <button className="secondary-button" type="button" disabled={chapterIndex === chapters.length - 1} onClick={() => selectChapter(chapterIndex + 1)}>下一章</button>
+              </footer>
+            </div>
+          )}
         </section>
       </div>
     </div>

@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -141,5 +142,47 @@ class RestApiIntegrationTest {
         mockMvc.perform(get("/api/books/{id}", bookId))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("BOOK_NOT_FOUND"));
+
+        // 8. Workspace CRUD, local folder scan, scoped listing and safe deletion
+        Path externalFolder = tempRoot.resolve("ext-workspace");
+        Files.createDirectories(externalFolder);
+        Files.writeString(
+                externalFolder.resolve("ws-demo.txt"),
+                "《工作区样书》\n作者：赵六\n\n第一章 概览\n工作区自动扫描内容。",
+                StandardCharsets.UTF_8
+        );
+
+        String wsPayload = objectMapper.writeValueAsString(java.util.Map.of(
+                "name", "研究资料",
+                "path", externalFolder.toString()
+        ));
+        MvcResult wsCreated = mockMvc.perform(post("/api/workspaces")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(wsPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.workspace.name").value("研究资料"))
+                .andExpect(jsonPath("$.workspace.bookCount").value(1))
+                .andExpect(jsonPath("$.scanResult.indexedCount").value(1))
+                .andReturn();
+
+        String wsId = objectMapper.readTree(wsCreated.getResponse().getContentAsString())
+                .get("workspace").get("id").asText();
+
+        mockMvc.perform(get("/api/workspaces"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        mockMvc.perform(get("/api/books").param("workspace", wsId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].workspaceName").value("研究资料"));
+
+        mockMvc.perform(post("/api/workspaces/{id}/scan", wsId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scannedCount").value(1));
+
+        mockMvc.perform(delete("/api/workspaces/{id}", wsId))
+                .andExpect(status().isNoContent());
+        assertThat(Files.exists(externalFolder.resolve("ws-demo.txt"))).isTrue();
     }
 }

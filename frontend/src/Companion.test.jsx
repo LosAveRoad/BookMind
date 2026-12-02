@@ -32,14 +32,17 @@ const HIT = {
   chapterIndex: 1,
   chapterTitle: '第二章 检索证据',
   locator: 'page:3',
-  snippet: '检索增强生成先召回原文，再生成带引用的回答。',
+  snippet: '搜索“<mark>蓝</mark><mark>鹭</mark>校验词”验证引用定位。',
   score: 6.1
 };
 
 describe('Companion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    listBooks.mockResolvedValue([{ id: 'book-1', title: 'RAG 检索手册' }]);
+    listBooks.mockResolvedValue([
+      { id: 'book-1', title: 'RAG 检索手册', workspace: 'default', workspaceName: '默认工作区' },
+      { id: 'book-2', title: '分布式讲义', workspace: 'ws-course', workspaceName: '课程工作区' }
+    ]);
     askRagStream.mockImplementation(async (payload, handlers) => {
       handlers?.onCitations?.([CITATION]);
       handlers?.onDelta?.('根据书中第 3 页的定义 [1]，');
@@ -74,7 +77,7 @@ describe('Companion', () => {
     );
   });
 
-  it('jumps to the reader from an inline [1] marker or an evidence card', async () => {
+  it('jumps to the reader from an inline [1] marker or an evidence card and supports clearing chat', async () => {
     const onOpenCitation = vi.fn();
     render(<Companion onOpenCitation={onOpenCitation} />);
     await ask();
@@ -86,6 +89,9 @@ describe('Companion', () => {
     const evidence = screen.getByRole('complementary', { name: '本地原文证据' });
     fireEvent.click(within(evidence).getAllByRole('button', { name: '在阅读器中定位' })[0]);
     expect(onOpenCitation).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: '清空对话' }));
+    expect(screen.getByText('从一本书的疑问开始')).toBeInTheDocument();
   });
 
   it('sends prior turns as multi-turn history', async () => {
@@ -112,19 +118,25 @@ describe('Companion', () => {
     expect(screen.getByPlaceholderText('向伴读提问，回答会标注原文引用')).toBeEnabled();
   });
 
-  it('searches local evidence without the model and opens a hit', async () => {
+  it('renders Lucene <mark> snippets as real highlight elements and passes searchKeyword on jump', async () => {
     searchRag.mockResolvedValue([HIT]);
     const onOpenCitation = vi.fn();
-    render(<Companion onOpenCitation={onOpenCitation} />);
+    const { container } = render(<Companion onOpenCitation={onOpenCitation} />);
     fireEvent.click(screen.getByRole('tab', { name: '原文检索' }));
     fireEvent.change(screen.getByPlaceholderText('本地检索原文，例如：蓝鹭校验词'), { target: { value: '蓝鹭' } });
     fireEvent.click(screen.getByRole('button', { name: '检索' }));
 
     await waitFor(() => expect(searchRag).toHaveBeenCalledWith({ query: '蓝鹭', bookId: '', topK: 5 }));
-    expect((await screen.findAllByText('检索增强生成先召回原文，再生成带引用的回答。')).length).toBeGreaterThan(0);
+    await waitFor(() => expect(container.querySelectorAll('mark.excerpt-mark').length).toBeGreaterThan(0));
+    expect(screen.queryByText(/<mark>/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: '在阅读器中定位' })[0]);
-    expect(onOpenCitation).toHaveBeenCalledWith(expect.objectContaining({ bookId: 'book-1', locator: 'page:3' }));
+    expect(onOpenCitation).toHaveBeenCalledWith(expect.objectContaining({
+      bookId: 'book-1',
+      locator: 'page:3',
+      searchKeyword: '蓝鹭',
+      excerpt: '搜索“蓝鹭校验词”验证引用定位。'
+    }));
     expect(askRagStream).not.toHaveBeenCalled();
   });
 
@@ -136,12 +148,14 @@ describe('Companion', () => {
     expect(screen.getByRole('button', { name: '提问' })).toBeEnabled();
   });
 
-  it('scopes questions to the selected book', async () => {
-    render(<Companion onOpenCitation={vi.fn()} />);
-    fireEvent.change(await screen.findByLabelText('检索范围'), { target: { value: 'book-1' } });
+  it('groups scope options by workspace and scopes questions to the selected book', async () => {
+    const { container } = render(<Companion onOpenCitation={vi.fn()} />);
+    await waitFor(() => expect(container.querySelectorAll('optgroup')).toHaveLength(2));
+
+    fireEvent.change(screen.getByLabelText('检索范围'), { target: { value: 'book-2' } });
     await ask('这本书讲了什么？');
 
     await waitFor(() => expect(askRagStream).toHaveBeenCalled());
-    expect(askRagStream.mock.calls[0][0].bookId).toBe('book-1');
+    expect(askRagStream.mock.calls[0][0].bookId).toBe('book-2');
   });
 });

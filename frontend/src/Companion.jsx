@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowUp, Search } from 'lucide-react';
+import { ArrowUp, ChevronDown, RotateCcw, Search, Square } from 'lucide-react';
 import { askRagStream, listBooks, searchRag } from './api.js';
 import GrokBot from './components/GrokBot.jsx';
 import GradientText from './components/reactbits/GradientText.jsx';
@@ -34,22 +34,42 @@ const TURN_MOTION = {
   transition: { duration: 0.26, ease: 'easeOut' }
 };
 
+function HighlightedExcerpt({ text }) {
+  const raw = String(text || '');
+  const parts = raw.split(/(<mark>[\s\S]*?<\/mark>)/gi);
+  return parts.map((part, index) => {
+    const match = /^<mark>([\s\S]*?)<\/mark>$/i.exec(part);
+    if (match) {
+      return <mark key={index} className="excerpt-mark">{match[1]}</mark>;
+    }
+    return <React.Fragment key={index}>{part}</React.Fragment>;
+  });
+}
+
 function answerWithCitations(content, citations, onOpenCitation) {
   return content.split(/(\[\d+\])/g).map((part, index) => {
     const match = /^\[(\d+)\]$/.exec(part);
     const citation = match ? citations.find((item) => item.refNumber === Number(match[1])) : null;
     if (!citation) return <React.Fragment key={index}>{part}</React.Fragment>;
     return (
-      <button key={index} type="button" className="answer-ref" title={`跳转到 ${citation.bookTitle} ${citation.locator}`} onClick={() => onOpenCitation(citation)}>
+      <button
+        key={index}
+        type="button"
+        className="answer-ref"
+        title={`跳转到 ${citation.bookTitle} ${citation.locator}`}
+        onClick={() => onOpenCitation(citation)}
+      >
         {part}
       </button>
     );
   });
 }
 
-function EvidenceCard({ evidence, index, onOpenCitation }) {
+function EvidenceCard({ evidence, index, onOpenCitation, searchKeyword = '' }) {
   const refNumber = evidence.refNumber || index + 1;
-  const excerpt = evidence.excerpt || evidence.snippet || '';
+  const rawExcerpt = evidence.excerpt || evidence.snippet || '';
+  const cleanExcerpt = rawExcerpt.replace(/<\/?mark>/gi, '');
+
   return (
     <SpotlightCard className="evidence-card" spotlightColor="rgba(158, 179, 210, 0.2)">
       <header>
@@ -59,13 +79,30 @@ function EvidenceCard({ evidence, index, onOpenCitation }) {
           <small>{evidence.chapterTitle || '未命名章节'} · {evidence.locator}</small>
         </div>
       </header>
-      <p>{excerpt}</p>
-      <button className="text-button" type="button" onClick={() => onOpenCitation({ ...evidence, refNumber, excerpt })}>在阅读器中定位</button>
+      <p><HighlightedExcerpt text={rawExcerpt} /></p>
+      <button
+        className="text-button"
+        type="button"
+        onClick={() => onOpenCitation({
+          ...evidence,
+          refNumber,
+          excerpt: cleanExcerpt,
+          rawExcerpt,
+          searchKeyword
+        })}
+      >
+        在阅读器中定位
+      </button>
     </SpotlightCard>
   );
 }
 
-export default function Companion({ onOpenCitation = () => {} }) {
+export default function Companion({
+  onOpenCitation = () => {},
+  libraryVersion = 0,
+  preferredBookId = '',
+  active = true
+}) {
   const [mode, setMode] = useState('ask');
   const [books, setBooks] = useState([]);
   const [scope, setScope] = useState('');
@@ -74,6 +111,7 @@ export default function Companion({ onOpenCitation = () => {} }) {
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [appliedSearchQuery, setAppliedSearchQuery] = useState('');
   const [hits, setHits] = useState([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(null);
@@ -81,12 +119,21 @@ export default function Companion({ onOpenCitation = () => {} }) {
   const logRef = useRef(null);
 
   useEffect(() => {
+    if (!active && libraryVersion === 0) return undefined;
     let cancelled = false;
     listBooks()
-      .then((result) => { if (!cancelled) setBooks(Array.isArray(result) ? result : []); })
-      .catch(() => { if (!cancelled) setBooks([]); });
+      .then((result) => {
+        if (!cancelled) setBooks(Array.isArray(result) ? result : []);
+      })
+      .catch(() => {
+        if (!cancelled) setBooks([]);
+      });
     return () => { cancelled = true; };
-  }, []);
+  }, [libraryVersion, active]);
+
+  useEffect(() => {
+    if (preferredBookId) setScope(preferredBookId);
+  }, [preferredBookId]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -94,17 +141,41 @@ export default function Companion({ onOpenCitation = () => {} }) {
     if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [messages]);
 
+  const groupedBooks = useMemo(() => {
+    const groups = new Map();
+    for (const book of books) {
+      const wsName = book.workspaceName || '默认工作区';
+      if (!groups.has(wsName)) groups.set(wsName, []);
+      groups.get(wsName).push(book);
+    }
+    return Array.from(groups.entries());
+  }, [books]);
+
   const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant' && message.citations?.length);
   const citations = lastAssistant?.citations || [];
   const streaming = messages.some((message) => message.role === 'assistant' && message.streaming && message.content);
   const botState = asking ? (streaming ? 'streaming' : 'thinking') : 'idle';
-  const botStatus = botState === 'idle' ? 'STANDBY · 本地检索就绪' : botState === 'thinking' ? 'RETRIEVING · 检索原文中' : 'STREAMING · 生成回答中';
+  const botStatus = botState === 'idle'
+    ? 'STANDBY · 本地检索就绪'
+    : botState === 'thinking'
+      ? 'RETRIEVING · 检索原文中'
+      : 'STREAMING · 生成回答中';
+
+  function handleStop() {
+    abortRef.current?.abort();
+  }
+
+  function handleClear() {
+    if (asking) return;
+    setMessages([]);
+    setAskError(null);
+  }
 
   async function handleAsk(event) {
     event.preventDefault();
     const value = question.trim();
     if (!value || asking) return;
-    const history = messages.flatMap((message) => message.content ? [{ role: message.role, content: message.content }] : []);
+    const history = messages.flatMap((message) => (message.content ? [{ role: message.role, content: message.content }] : []));
     const assistantId = `assistant-${messages.length}`;
     setMessages((current) => [
       ...current,
@@ -116,7 +187,9 @@ export default function Companion({ onOpenCitation = () => {} }) {
     setAskError(null);
     const controller = new AbortController();
     abortRef.current = controller;
-    const updateAssistant = (updater) => setMessages((current) => current.map((message) => (message.id === assistantId ? updater(message) : message)));
+    const updateAssistant = (updater) => setMessages((current) => current.map(
+      (message) => (message.id === assistantId ? updater(message) : message)
+    ));
 
     try {
       const { model } = await askRagStream(
@@ -131,7 +204,9 @@ export default function Companion({ onOpenCitation = () => {} }) {
       updateAssistant((message) => ({ ...message, streaming: false, model: message.model || model }));
     } catch (error) {
       const aborted = error?.name === 'AbortError';
-      if (!aborted) {
+      if (aborted) {
+        updateAssistant((message) => ({ ...message, streaming: false }));
+      } else {
         updateAssistant((message) => ({ ...message, streaming: false, errorCode: error?.code || 'HTTP_ERROR' }));
         setAskError(error);
       }
@@ -147,6 +222,7 @@ export default function Companion({ onOpenCitation = () => {} }) {
     if (!value || searching) return;
     setSearching(true);
     setSearchError(null);
+    setAppliedSearchQuery(value);
     try {
       const result = await searchRag({ query: value, bookId: scope, topK: 5 });
       setHits(Array.isArray(result) ? result : []);
@@ -172,8 +248,49 @@ export default function Companion({ onOpenCitation = () => {} }) {
           </div>
         </div>
         <div className="companion-controls">
-          <label className="scope-field"><span>检索范围</span><select aria-label="检索范围" value={scope} onChange={(event) => setScope(event.target.value)}><option value="">全部书籍</option>{books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}</select></label>
-          <div className="mode-switch" role="tablist" aria-label="伴读模式">{MODE_TABS.map((tab) => <button key={tab.id} type="button" role="tab" aria-selected={mode === tab.id} className={mode === tab.id ? 'mode-tab active' : 'mode-tab'} onClick={() => setMode(tab.id)}>{tab.label}</button>)}</div>
+          <label className="scope-field">
+            <span>检索范围</span>
+            <span className="select-wrap">
+              <select aria-label="检索范围" value={scope} onChange={(event) => setScope(event.target.value)}>
+                <option value="">全部书籍</option>
+                {groupedBooks.length > 1
+                  ? groupedBooks.map(([wsName, wsBooks]) => (
+                    <optgroup key={wsName} label={wsName}>
+                      {wsBooks.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
+                    </optgroup>
+                  ))
+                  : books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
+              </select>
+              <ChevronDown size={13} className="select-chevron" aria-hidden="true" />
+            </span>
+          </label>
+          <div className="companion-mode-row">
+            {mode === 'ask' && messages.length > 0 && (
+              <button
+                type="button"
+                className="clear-chat-button"
+                disabled={asking}
+                onClick={handleClear}
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>清空对话</span>
+              </button>
+            )}
+            <div className="mode-switch" role="tablist" aria-label="伴读模式">
+              {MODE_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === tab.id}
+                  className={mode === tab.id ? 'mode-tab active' : 'mode-tab'}
+                  onClick={() => setMode(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -188,11 +305,15 @@ export default function Companion({ onOpenCitation = () => {} }) {
                     <h3>从一本书的疑问开始</h3>
                     <p>例如：“RAG 为什么要强制引用原文？” 模型回答会带上 [1][2] 角标，点击即可回到原文。</p>
                     <div className="starter-row">
-                      {STARTERS.map((starter) => <button key={starter} type="button" className="starter-chip" onClick={() => setQuestion(starter)}>{starter}</button>)}
+                      {STARTERS.map((starter) => (
+                        <button key={starter} type="button" className="starter-chip" onClick={() => setQuestion(starter)}>
+                          {starter}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
-                {messages.map((message) => message.role === 'user' ? (
+                {messages.map((message) => (message.role === 'user' ? (
                   <motion.article className="chat-turn user" key={message.id} {...TURN_MOTION}>
                     <span className="turn-role">你</span>
                     <p>{message.content}</p>
@@ -210,40 +331,110 @@ export default function Companion({ onOpenCitation = () => {} }) {
                       : message.streaming
                         ? <p className="answer-streaming"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>正在检索原文并生成回答…</p>
                         : <p className="answer-streaming">本次没有生成内容。</p>}
-                    {message.errorCode && <p className="turn-error" role="alert">[{message.errorCode}] {ERROR_GUIDES[message.errorCode] || '回答生成失败，请重试。'}</p>}
+                    {message.errorCode && (
+                      <p className="turn-error" role="alert">
+                        [{message.errorCode}] {ERROR_GUIDES[message.errorCode] || '回答生成失败，请重试。'}
+                      </p>
+                    )}
                     {message.model && <small className="turn-model">模型：{message.model}</small>}
                   </motion.article>
-                ))}
+                )))}
               </div>
               <form className="chat-composer" onSubmit={handleAsk}>
-                <label className="composer-field"><span className="sr-only">向伴读提问</span><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="向伴读提问，回答会标注原文引用" disabled={asking} /></label>
-                <button className="send-button" type="submit" aria-label="提问" title="提问" disabled={asking || !question.trim()}><ArrowUp size={17} strokeWidth={2.4} /></button>
+                <label className="composer-field">
+                  <span className="sr-only">向伴读提问</span>
+                  <input
+                    value={question}
+                    onChange={(event) => setQuestion(event.target.value)}
+                    placeholder="向伴读提问，回答会标注原文引用"
+                    disabled={asking}
+                  />
+                </label>
+                {asking ? (
+                  <button className="send-button stop" type="button" aria-label="停止生成" title="停止生成" onClick={handleStop}>
+                    <Square size={15} strokeWidth={2.4} />
+                  </button>
+                ) : (
+                  <button className="send-button" type="submit" aria-label="提问" title="提问" disabled={!question.trim()}>
+                    <ArrowUp size={17} strokeWidth={2.4} />
+                  </button>
+                )}
               </form>
             </>
           ) : (
             <>
               <form className="evidence-search" onSubmit={handleSearch}>
-                <label className="composer-field"><span className="sr-only">检索原文关键词</span><input value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="本地检索原文，例如：蓝鹭校验词" /></label>
-                <button className="send-button" type="submit" aria-label="检索" title="检索" disabled={searching || !searchQuery.trim()}><Search size={16} strokeWidth={2.2} /></button>
+                <label className="composer-field">
+                  <span className="sr-only">检索原文关键词</span>
+                  <input
+                    value={searchQuery}
+                    onChange={(event) => setSearchQuery(event.target.value)}
+                    placeholder="本地检索原文，例如：蓝鹭校验词"
+                  />
+                </label>
+                <button className="send-button" type="submit" aria-label="检索" title="检索" disabled={searching || !searchQuery.trim()}>
+                  <Search size={16} strokeWidth={2.2} />
+                </button>
               </form>
-              {searchError && <div className="notice error" role="alert"><div><strong>{searchError.code || '检索失败'}</strong><p>{ERROR_GUIDES[searchError.code] || searchError.message}</p></div></div>}
+              {searchError && (
+                <div className="notice error" role="alert">
+                  <div>
+                    <strong>{searchError.code || '检索失败'}</strong>
+                    <p>{ERROR_GUIDES[searchError.code] || searchError.message}</p>
+                  </div>
+                </div>
+              )}
               <div className="search-results">
-                {!hits.length && !searching && <p className="search-hint">纯本地 Lucene BM25 检索，不依赖模型服务。命中的原文会显示在右侧证据区。</p>}
-                {hits.map((hit, index) => <EvidenceCard key={`${hit.chunkId || hit.locator}-${index}`} evidence={hit} index={index} onOpenCitation={onOpenCitation} />)}
+                {!hits.length && !searching && (
+                  <p className="search-hint">纯本地 Lucene BM25 检索，不依赖模型服务。命中的原文会高亮显示并支持一键定位。</p>
+                )}
+                {hits.map((hit, index) => (
+                  <EvidenceCard
+                    key={`${hit.chunkId || hit.locator}-${index}`}
+                    evidence={hit}
+                    index={index}
+                    searchKeyword={appliedSearchQuery}
+                    onOpenCitation={onOpenCitation}
+                  />
+                ))}
               </div>
             </>
           )}
         </section>
 
         <aside className="evidence-panel" aria-label="本地原文证据">
-          <header><h3>原文证据</h3><span className="evidence-badge">本地 Lucene</span></header>
+          <header>
+            <h3>原文证据</h3>
+            <span className="evidence-badge">本地 Lucene</span>
+          </header>
           <p className="evidence-hint">以下片段来自本地书库检索，不是模型生成内容。</p>
-          {askError && mode === 'ask' && <div className="evidence-error" role="status"><strong>{askError.code || 'HTTP_ERROR'}</strong><p>{ERROR_GUIDES[askError.code] || askError.message}</p><small>本地检索与阅读仍然可用，可切换到「原文检索」。</small></div>}
+          {askError && mode === 'ask' && (
+            <div className="evidence-error" role="status">
+              <strong>{askError.code || 'HTTP_ERROR'}</strong>
+              <p>{ERROR_GUIDES[askError.code] || askError.message}</p>
+              <small>本地检索与阅读仍然可用，可切换到「原文检索」。</small>
+            </div>
+          )}
           {mode === 'ask' && (citations.length
-            ? citations.map((citation, index) => <EvidenceCard key={`${citation.bookId}-${citation.locator}-${citation.refNumber || index}`} evidence={citation} index={index} onOpenCitation={onOpenCitation} />)
+            ? citations.map((citation, index) => (
+              <EvidenceCard
+                key={`${citation.bookId}-${citation.locator}-${citation.refNumber || index}`}
+                evidence={citation}
+                index={index}
+                onOpenCitation={onOpenCitation}
+              />
+            ))
             : !askError && <p className="evidence-empty">提问后，命中的原文片段会按 [1][2] 顺序列在这里。</p>)}
           {mode === 'search' && (hits.length
-            ? hits.map((hit, index) => <EvidenceCard key={`panel-${hit.chunkId || hit.locator}-${index}`} evidence={hit} index={index} onOpenCitation={onOpenCitation} />)
+            ? hits.map((hit, index) => (
+              <EvidenceCard
+                key={`panel-${hit.chunkId || hit.locator}-${index}`}
+                evidence={hit}
+                index={index}
+                searchKeyword={appliedSearchQuery}
+                onOpenCitation={onOpenCitation}
+              />
+            ))
             : <p className="evidence-empty">输入关键词后，这里会列出本地检索命中的原文。</p>)}
         </aside>
       </div>

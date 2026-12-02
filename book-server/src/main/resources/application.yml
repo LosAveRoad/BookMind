@@ -2,6 +2,11 @@ server:
   port: ${BOOKMIND_PORT:8080}
 
 spring:
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          no-cache: true
   servlet:
     multipart:
       max-file-size: 50MB

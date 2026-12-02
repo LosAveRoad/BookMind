@@ -142,6 +142,88 @@ class LibraryServiceTest {
         }
     }
 
+    @Test
+    void supportsLinkedAndManagedWorkspacesWithScopedScanAndSafeDeletion(@TempDir Path tempDir) throws Exception {
+        Path libDir = tempDir.resolve("books");
+        Path dataDir = tempDir.resolve("data");
+        Path externalDir = tempDir.resolve("course-notes");
+        Files.createDirectories(libDir);
+        Files.createDirectories(externalDir);
+
+        Files.writeString(libDir.resolve("default-book.txt"),
+                "《默认读本》\n作者：甲\n\n第一章 导言\n默认目录内容。", StandardCharsets.UTF_8);
+        Path externalBook = externalDir.resolve("os-notes.txt");
+        Files.writeString(externalBook,
+                "《操作系统讲义》\n作者：乙\n\n第一章 进程\n进程调度说明。", StandardCharsets.UTF_8);
+        Files.writeString(externalDir.resolve(".hidden.txt"), "should be ignored", StandardCharsets.UTF_8);
+        Files.writeString(externalDir.resolve("unsupported.epub"), "not supported", StandardCharsets.UTF_8);
+
+        BookMindProperties props = new BookMindProperties();
+        props.setLibraryDir(libDir.toString());
+        props.setDataDir(dataDir.toString());
+        props.setPluginsDir(tempDir.resolve("empty-plugins").toString());
+
+        RecordingRagService rag = new RecordingRagService();
+        try (PluginManager pm = new PluginManager(props, List.of(new TxtBookFormatPlugin()))) {
+            pm.reload();
+            LibraryService service = new LibraryService(props, pm, rag, createMapper());
+            service.scanLibrary();
+
+            // 1. Link external local folder as a workspace and scan automatically
+            WorkspaceCreateResult linked = service.createWorkspace(
+                    Optional.of("课程讲义"), Optional.of(externalDir.toString())
+            );
+            assertThat(linked.workspace().name()).isEqualTo("课程讲义");
+            assertThat(linked.workspace().managed()).isFalse();
+            assertThat(linked.workspace().bookCount()).isEqualTo(1);
+            assertThat(linked.workspace().failureCount()).isEqualTo(1);
+            assertThat(linked.scanResult().scannedCount()).isEqualTo(2);
+            assertThat(linked.scanResult().indexedCount()).isEqualTo(1);
+
+            // 2. Filter books by workspace ID
+            List<BookSummary> courseBooks = service.listBooks(
+                    Optional.of(linked.workspace().id()), Optional.empty(), Optional.empty()
+            );
+            assertThat(courseBooks)
+                    .hasSize(1)
+                    .first()
+                    .extracting(BookSummary::title, BookSummary::workspaceName)
+                    .containsExactly("操作系统讲义", "课程讲义");
+
+            // 3. Managed workspace supports uploading books scoped to that workspace
+            WorkspaceCreateResult managed = service.createWorkspace(Optional.of("论文合集"), Optional.empty());
+            assertThat(managed.workspace().managed()).isTrue();
+            BookDetail uploaded = service.uploadBook(
+                    "paper.txt",
+                    "《共识论文》\n作者：丙\n\n第一章 摘要\n拜占庭容错。".getBytes(StandardCharsets.UTF_8),
+                    Optional.of(managed.workspace().id())
+            );
+            assertThat(uploaded.workspace()).isEqualTo(managed.workspace().id());
+            assertThat(uploaded.workspaceName()).isEqualTo("论文合集");
+            assertThat(service.listWorkspaces()).hasSize(3);
+
+            // 4. Restarting restores custom workspaces and their books
+            LibraryService restarted = new LibraryService(props, pm, rag, createMapper());
+            restarted.loadFromStorage();
+            assertThat(restarted.listWorkspaces())
+                    .extracting(WorkspaceSummary::name)
+                    .containsExactly(LibraryService.DEFAULT_WORKSPACE_NAME, "课程讲义", "论文合集");
+
+            // 5. Deleting a linked workspace cleans catalog/index without deleting user's external files
+            service.deleteWorkspace(linked.workspace().id());
+            assertThat(Files.exists(externalBook)).isTrue();
+            assertThat(service.listBooks(Optional.of(linked.workspace().id()), Optional.empty(), Optional.empty()))
+                    .isEmpty();
+
+            // 6. Default workspace cannot be deleted and invalid directory paths fail cleanly
+            assertThatThrownBy(() -> service.deleteWorkspace(LibraryService.DEFAULT_WORKSPACE_ID))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> service.createWorkspace(
+                    Optional.of("缺失目录"), Optional.of(tempDir.resolve("does-not-exist").toString())
+            )).isInstanceOf(IllegalArgumentException.class);
+        }
+    }
+
     private static final class RecordingRagService implements RagService {
         private final List<String> indexedBookIds = new ArrayList<>();
         private final List<String> removedBookIds = new ArrayList<>();
