@@ -3,6 +3,7 @@ package io.bookmind.rag;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Objects;
+import java.util.function.Supplier;
 
 /**
  * Composition root for the RAG engine.
@@ -27,6 +28,20 @@ public final class RagEngineFactory {
         Objects.requireNonNull(indexPath, "indexPath must not be null");
         Objects.requireNonNull(config, "config must not be null");
         return new DefaultRagService(new LuceneBookIndex(indexPath), new OpenAiChatClient(config));
+    }
+
+    /**
+     * Creates a fully wired RAG engine with dynamically updatable LLM settings.
+     *
+     * @param indexPath      Lucene index directory
+     * @param configSupplier supplier returning the active OpenAI-compatible configuration
+     * @return engine that should be closed when the server shuts down
+     * @throws IOException when the Lucene index cannot be opened
+     */
+    public static DefaultRagService create(Path indexPath, Supplier<OpenAiConfig> configSupplier) throws IOException {
+        Objects.requireNonNull(indexPath, "indexPath must not be null");
+        Objects.requireNonNull(configSupplier, "configSupplier must not be null");
+        return new DefaultRagService(new LuceneBookIndex(indexPath), new OpenAiChatClient(configSupplier));
     }
 
     /**

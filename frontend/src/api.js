@@ -82,6 +82,22 @@ export function getHealth() {
   return request('/api/health');
 }
 
+export function getLlmSettings() {
+  return request('/api/settings/llm');
+}
+
+export function updateLlmSettings(payload) {
+  return request('/api/settings/llm', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function resetLlmSettings() {
+  return request('/api/settings/llm', { method: 'DELETE' });
+}
+
 export function listPlugins() {
   return request('/api/plugins');
 }

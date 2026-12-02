@@ -1,6 +1,6 @@
 package io.bookmind.server.api;
 
-import io.bookmind.server.config.BookMindProperties;
+import io.bookmind.server.config.LlmSettingsService;
 import io.bookmind.spi.SpiVersion;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -12,23 +12,21 @@ import java.util.Map;
 @RequestMapping("/api")
 public class HealthController {
 
-    private final BookMindProperties properties;
+    private final LlmSettingsService settingsService;
 
-    public HealthController(BookMindProperties properties) {
-        this.properties = properties;
+    public HealthController(LlmSettingsService settingsService) {
+        this.settingsService = settingsService;
     }
 
     @GetMapping("/health")
     public Map<String, Object> health() {
-        boolean llmConfigured = properties.getRag().getApiKey() != null
-                && !properties.getRag().getApiKey().isBlank();
-        String llmModel = properties.getRag().getModel() == null ? "" : properties.getRag().getModel();
+        var view = settingsService.getView();
         return Map.of(
                 "status", "UP",
                 "service", "BookMind",
                 "spiApiVersion", SpiVersion.CURRENT_API_VERSION,
-                "llmConfigured", llmConfigured,
-                "llmModel", llmModel
+                "llmConfigured", view.configured(),
+                "llmModel", view.model() == null ? "" : view.model()
         );
     }
 }

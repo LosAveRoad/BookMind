@@ -23,6 +23,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -184,5 +185,28 @@ class RestApiIntegrationTest {
         mockMvc.perform(delete("/api/workspaces/{id}", wsId))
                 .andExpect(status().isNoContent());
         assertThat(Files.exists(externalFolder.resolve("ws-demo.txt"))).isTrue();
+
+        // 9. Persistent LLM settings API updates live /api/health without exposing raw key
+        String llmPayload = objectMapper.writeValueAsString(java.util.Map.of(
+                "baseUrl", "https://api.openai.com/v1",
+                "apiKey", "demo-live-token-123456",
+                "model", "gpt-4o-mini"
+        ));
+        mockMvc.perform(put("/api/settings/llm")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(llmPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.configured").value(true))
+                .andExpect(jsonPath("$.source").value("local-file"))
+                .andExpect(jsonPath("$.apiKeyMasked").value("demo-••••••3456"));
+
+        mockMvc.perform(get("/api/health"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.llmConfigured").value(true))
+                .andExpect(jsonPath("$.llmModel").value("gpt-4o-mini"));
+
+        mockMvc.perform(delete("/api/settings/llm"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.configured").value(false));
     }
 }

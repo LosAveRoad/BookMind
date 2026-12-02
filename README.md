@@ -27,7 +27,7 @@
 ### 核心亮点
 
 - **按工作区组织的个人书架与沉浸式阅读器**：支持「扫描本地文件夹一键导入」与「挂载本机目录路径直接扫描」两种工作区接入方式，书架按工作区分组与切换（不再按 TXT/PDF 割裂分类）；内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析，配备 React Bits 聚光灯精装书架卡片，以及支持字号调节、暖纸/素白/夜读主题与书签进度记忆的在线阅读器。
-- **跨书精准溯源的流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文切片索引，结合 **OpenAI 兼容接口**（支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama）通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 实时输出带 `[1][2]` 引用角标的伴读回答；界面配备 Grok Bot 风格伴读交互并严格区分「模型回答」与「原文引用证据」，安全高亮 Lucene 命中词，点击引用直达原文章节并精准高亮定位。
+- **跨书精准溯源的流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文切片索引，结合 **OpenAI 兼容接口**（支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama，既支持网页「模型配置」持久化保存至本机 `data/llm-settings.json` 立即生效，也支持环境变量注入）通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 实时输出带 `[1][2]` 引用角标的伴读回答；界面配备 Grok Bot 风格伴读交互与多会话历史自动持久化，严格区分「模型回答」与「原文引用证据」，安全高亮 Lucene 命中词，点击引用直达原文章节并精准高亮定位。
 - **编译期 + 运行期双重物理隔离插件生态**：独立扩展模块 `book-plugin-pdf`（基于 Apache PDFBox 3）仅以 `provided` 依赖零三方依赖的 `book-spi`，由 Maven Enforcer 编译期封禁对核心模块的依赖；运行期将独立插件 JAR 放入 `./plugins/` 重启即生效——**无需修改核心源码、无需重打包宿主主 JAR（SHA-256 零变化）**，同时解锁书架 PDF 阅读与跨书 RAG 伴读。
 - **故障隔离与确定性边界**：坏文件、加密 PDF、纯扫描空文本 PDF、不兼容 SPI 版本、插件超时或未配置 LLM API Key 均被隔离为规范错误码，绝不拖垮宿主和其他书籍。
 
@@ -52,7 +52,7 @@
   <img src="docs/images/architecture.png" alt="BookMind Architecture" width="96%" />
 </p>
 
-完整模块划分、公开 SPI 方法签名、18 个 REST 与 Streamable HTTP 接口（含工作区管理）、故障隔离时序图与设计取舍详见系统设计文档：**[docs/DESIGN.docx](docs/DESIGN.docx)**（Markdown 源稿见 [docs/DESIGN.md](docs/DESIGN.md)）。
+完整模块划分、公开 SPI 方法签名、21 个 REST 与 Streamable HTTP 接口（含工作区与本机模型配置）、故障隔离时序图与设计取舍详见系统设计文档：**[docs/DESIGN.docx](docs/DESIGN.docx)**（Markdown 源稿见 [docs/DESIGN.md](docs/DESIGN.md)）。
 
 ---
 
@@ -92,7 +92,7 @@ mvn -B verify
 - **Windows**：双击 `BookMind/bookmind.bat`；
 - **Linux / macOS**：在解压目录执行 `sh BookMind/bin/bookmind.sh`。
 
-待终端提示启动完成后，打开 `http://localhost:8080`。发行包自带 TXT、PDF 两份样书及外部 `plugins/book-plugin-pdf.jar`。可使用并列目录的 `release/RELEASE.md` 核对 ZIP 的 SHA-256、最终 Commit 与版本 Tag。
+待终端提示启动完成后，打开 `http://localhost:8080`。发行包自带 TXT、PDF 两份样书及外部 `plugins/book-plugin-pdf.jar`。如需开启 AI 伴读，可在「AI 伴读 → 配置 API Key」中直接填入接口地址、模型名与 API Key（保存于本机 `data/llm-settings.json`，立即生效无需重启，刷新与重启后均保留），或通过 `BOOKMIND_LLM_*` 环境变量配置。可使用并列目录的 `release/RELEASE.md` 核对 ZIP 的 SHA-256、最终 Commit 与版本 Tag。
 
 **方式二：从源码目录直接启动（在仓库根目录执行）**
 
@@ -147,7 +147,7 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
   cd frontend && npm test && cd ..
   ```
 - **三类核心行为覆盖**：
-  - **正常处理**：`SpiVersionTest`、`TxtBookFormatPluginTest`（继承 `book-tck`）、`ChapterChunkerTest`、`LuceneBookIndexTest`（精确断言命中书名/章节 `locator`/BM25 排序）、`DefaultRagServiceTest`（借助本地 `MockOpenAiServer` 验证同步与 SSE 流式事件）、`LibraryServiceTest`（含多工作区挂载/托管扫描与安全删除）、`RestApiIntegrationTest`、`RagStreamControllerTest` 及前端 9 套 Vitest 单测（53 用例，覆盖工作区导入、安全 `<mark>` 高亮、引用定位提取与阅读主题偏好）；
+  - **正常处理**：`SpiVersionTest`、`TxtBookFormatPluginTest`（继承 `book-tck`）、`ChapterChunkerTest`、`LuceneBookIndexTest`（精确断言命中书名/章节 `locator`/BM25 排序）、`DefaultRagServiceTest`（借助本地 `MockOpenAiServer` 验证同步与 SSE 流式事件）、`LibraryServiceTest`（含多工作区挂载/托管扫描与安全删除）、`LlmSettingsServiceTest`（验证本机 API Key 持久化、脱敏与重置）、`RestApiIntegrationTest`、`RagStreamControllerTest` 及前端 10 套 Vitest 单测（57 用例，覆盖工作区导入、本机模型配置、多会话对话持久化、安全 `<mark>` 高亮、引用定位提取与阅读主题偏好）；
   - **边界与失败处理**：`PdfBoundaryTest`（加密、纯图片扫描件、文件头损坏与页码定位）、`PluginManagerTest`（动态编译外部 JAR 验证 SPI `2.0` 不兼容、配置禁用、损坏 JAR、异常/超时沙箱隔离）、未配置 `BOOKMIND_LLM_API_KEY` 与上游 429/500/超时统一映射；
   - **扩展接入与隔离**：`ExternalPluginIsolationIT` 真正启动打包后的宿主 JAR，黑盒验证「无插件仅 TXT → 放入外部 `pdf.jar` 后书架与 Lucene 检索同步命中 `page:2`“蓝鹭校验词”且宿主 JAR SHA-256 不变 → 禁用插件返回 `PLUGIN_DISABLED` → 放入坏插件 JAR 与损坏 PDF 仍不影响健康书籍」。
 - **故意引入小错误演示（Mutation Demo，可现场复现）**：

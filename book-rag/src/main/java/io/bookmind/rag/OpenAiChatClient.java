@@ -18,6 +18,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -32,14 +33,24 @@ public class OpenAiChatClient {
     private static final int ERROR_BODY_MAX_CHARS = 300;
     private static final double TEMPERATURE = 0.2;
 
-    private final OpenAiConfig config;
+    private final Supplier<OpenAiConfig> configSupplier;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
 
     public OpenAiChatClient(OpenAiConfig config) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
+        Objects.requireNonNull(config, "config must not be null");
+        this.configSupplier = () -> config;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(config.timeout())
+                .build();
+        this.objectMapper = new ObjectMapper();
+    }
+
+    public OpenAiChatClient(Supplier<OpenAiConfig> configSupplier) {
+        this.configSupplier = Objects.requireNonNull(configSupplier, "configSupplier must not be null");
+        OpenAiConfig initial = currentConfig();
+        this.httpClient = HttpClient.newBuilder()
+                .connectTimeout(initial.timeout())
                 .build();
         this.objectMapper = new ObjectMapper();
     }
@@ -48,14 +59,14 @@ public class OpenAiChatClient {
      * @return {@code true} when an API key is available
      */
     public boolean configured() {
-        return config.configured();
+        return currentConfig().configured();
     }
 
     /**
      * @return configured model name
      */
     public String model() {
-        return config.model();
+        return currentConfig().model();
     }
 
     /**
@@ -66,15 +77,16 @@ public class OpenAiChatClient {
      * @throws RagException with a standardized {@link RagErrorCode}
      */
     public ChatCompletion complete(List<ChatPrompt> messages) {
-        ensureConfigured();
+        OpenAiConfig config = currentConfig();
+        ensureConfigured(config);
         HttpResponse<String> response;
         try {
             response = httpClient.send(
-                    request(payload(messages, false)),
+                    request(config, payload(config, messages, false)),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
             );
         } catch (HttpTimeoutException e) {
-            throw timeout(e);
+            throw timeout(config, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RagException(RagErrorCode.LLM_TIMEOUT, "LLM request was interrupted", e);
@@ -107,15 +119,16 @@ public class OpenAiChatClient {
      * @throws RagException with a standardized {@link RagErrorCode}
      */
     public void stream(List<ChatPrompt> messages, Consumer<String> onDelta, Consumer<String> onModel) {
-        ensureConfigured();
+        OpenAiConfig config = currentConfig();
+        ensureConfigured(config);
         HttpResponse<Stream<String>> response;
         try {
             response = httpClient.send(
-                    request(payload(messages, true)),
+                    request(config, payload(config, messages, true)),
                     HttpResponse.BodyHandlers.ofLines()
             );
         } catch (HttpTimeoutException e) {
-            throw timeout(e);
+            throw timeout(config, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RagException(RagErrorCode.LLM_TIMEOUT, "LLM stream request was interrupted", e);
@@ -162,6 +175,10 @@ public class OpenAiChatClient {
         onModel.accept(model);
     }
 
+    private OpenAiConfig currentConfig() {
+        return Objects.requireNonNull(configSupplier.get(), "OpenAiConfig supplier must not return null");
+    }
+
     private JsonNode readChunk(String data) {
         try {
             return objectMapper.readTree(data);
@@ -177,7 +194,7 @@ public class OpenAiChatClient {
         }
     }
 
-    private HttpRequest request(ObjectNode payload) {
+    private HttpRequest request(OpenAiConfig config, ObjectNode payload) {
         return HttpRequest.newBuilder(URI.create(config.baseUrl() + "/chat/completions"))
                 .timeout(config.timeout())
                 .header("Content-Type", "application/json")
@@ -186,7 +203,7 @@ public class OpenAiChatClient {
                 .build();
     }
 
-    private ObjectNode payload(List<ChatPrompt> messages, boolean stream) {
+    private ObjectNode payload(OpenAiConfig config, List<ChatPrompt> messages, boolean stream) {
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("model", config.model());
         payload.put("temperature", TEMPERATURE);
@@ -200,7 +217,7 @@ public class OpenAiChatClient {
         return payload;
     }
 
-    private void ensureConfigured() {
+    private void ensureConfigured(OpenAiConfig config) {
         if (!config.configured()) {
             throw new RagException(RagErrorCode.LLM_NOT_CONFIGURED,
                     "BOOKMIND_LLM_API_KEY is not set; AI companion is unavailable.");
@@ -218,7 +235,7 @@ public class OpenAiChatClient {
         throw new RagException(RagErrorCode.LLM_UPSTREAM_ERROR, message);
     }
 
-    private RagException timeout(Throwable cause) {
+    private RagException timeout(OpenAiConfig config, Throwable cause) {
         return new RagException(RagErrorCode.LLM_TIMEOUT,
                 "LLM request timed out after " + config.timeout().toMillis() + " ms", cause);
     }
