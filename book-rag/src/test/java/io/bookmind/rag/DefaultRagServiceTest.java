@@ -32,8 +32,12 @@ class DefaultRagServiceTest {
         index = new LuceneBookIndex(new ByteBuffersDirectory(), new ChapterChunker());
         index.indexBook("b1", new ParsedBook("开源软件生态与开发技术", "BookMind 示例编委会", "zh", "txt",
                 Optional.empty(),
-                List.of(new Chapter(0, "第一章 插件体系", "chapter:0",
-                        "插件隔离通过独立的类加载器实现，保证核心模块与插件互不干扰。")),
+                List.of(
+                        new Chapter(0, "第一章 插件体系", "chapter:0",
+                                "插件隔离通过独立的类加载器实现，保证核心模块与插件互不干扰。"),
+                        new Chapter(1, "第二章 美食示例", "chapter:1",
+                                "Traditional Japanese sushi combines vinegared rice with fresh seafood.")
+                ),
                 Map.of()));
         server = new MockOpenAiServer();
         service = new DefaultRagService(index, new OpenAiChatClient(config(Duration.ofSeconds(2))));
@@ -54,7 +58,7 @@ class DefaultRagServiceTest {
     }
 
     @Test
-    void askReturnsGeneratedAnswerWithSeparateGroundedCitations() {
+    void askUsesToolCallingToRetrieveCitationsAndGenerateGroundedAnswer() {
         RagAnswer answer = service.ask(question());
 
         assertThat(answer.answer()).isEqualTo(MockOpenAiServer.ANSWER).contains("[1]");
@@ -70,10 +74,41 @@ class DefaultRagServiceTest {
         assertThat(citation.excerpt()).contains("插件隔离").doesNotContain("<mark>");
         assertThat(citation.score()).isPositive();
 
-        assertThat(server.lastRequestBody())
+        assertThat(server.allRequestBodies()).hasSize(2);
+        assertThat(server.allRequestBodies().get(0))
                 .contains("\"stream\":false")
-                .contains("[1]")
+                .contains("search_books")
                 .contains("插件隔离是怎么实现的");
+        assertThat(server.lastRequestBody())
+                .contains("\"role\":\"tool\"")
+                .contains("[1]")
+                .contains("插件隔离通过独立的类加载器实现");
+    }
+
+    @Test
+    void greetingRepliesDirectlyWithoutFailingWithNoEvidenceFound() {
+        server.mode(MockOpenAiServer.Mode.DIRECT_CHAT);
+        RagAskRequest greeting = RagAskRequest.simple("你好", Optional.empty(), 5);
+
+        RagAnswer answer = service.ask(greeting);
+
+        assertThat(answer.answer()).isEqualTo(MockOpenAiServer.GREETING);
+        assertThat(answer.citations()).isEmpty();
+        assertThat(server.allRequestBodies()).hasSize(1);
+    }
+
+    @Test
+    void agentCanExpandCrossLingualQueryAcrossMultipleToolCalls() {
+        server.mode(MockOpenAiServer.Mode.CROSS_LINGUAL_RETRY);
+        RagAskRequest request = RagAskRequest.simple("书里关于寿司写了什么？", Optional.empty(), 5);
+
+        RagAnswer answer = service.ask(request);
+
+        assertThat(answer.answer()).isEqualTo(MockOpenAiServer.SUSHI_ANSWER);
+        assertThat(answer.citations()).hasSize(1);
+        assertThat(answer.citations().get(0).locator()).isEqualTo("chapter:1");
+        assertThat(answer.citations().get(0).excerpt()).contains("sushi");
+        assertThat(server.allRequestBodies()).hasSize(3);
     }
 
     @Test
@@ -86,7 +121,7 @@ class DefaultRagServiceTest {
 
         service.ask(request);
 
-        assertThat(server.lastRequestBody())
+        assertThat(server.allRequestBodies().get(0))
                 .contains("上一轮问题：什么是插件隔离？")
                 .contains("上一轮回答：通过独立类加载器实现 [1]。")
                 .contains("\"role\":\"assistant\"");
@@ -102,16 +137,6 @@ class DefaultRagServiceTest {
                 .extracting(error -> ((RagException) error).errorCode())
                 .isEqualTo(RagErrorCode.LLM_NOT_CONFIGURED);
         assertThat(server.lastRequestBody()).isEmpty();
-    }
-
-    @Test
-    void questionWithoutEvidenceFailsWithNoEvidenceFound() {
-        RagAskRequest request = RagAskRequest.simple("quantumblockchainzxqv", Optional.empty(), 3);
-
-        assertThatThrownBy(() -> service.ask(request))
-                .isInstanceOf(RagException.class)
-                .extracting(error -> ((RagException) error).errorCode())
-                .isEqualTo(RagErrorCode.NO_EVIDENCE_FOUND);
     }
 
     @Test
@@ -147,8 +172,8 @@ class DefaultRagServiceTest {
     }
 
     @Test
-    void askStreamEmitsCitationsThenDeltasThenDone() {
-        server.mode(MockOpenAiServer.Mode.STREAM);
+    void askStreamExecutesStreamedToolCallThenEmitsCitationsDeltasAndDone() {
+        server.mode(MockOpenAiServer.Mode.TOOL_THEN_STREAM);
         RecordingListener listener = new RecordingListener();
 
         service.askStream(question(), listener);
@@ -157,7 +182,20 @@ class DefaultRagServiceTest {
         assertThat(listener.text.toString()).isEqualTo(MockOpenAiServer.DELTA_ONE + MockOpenAiServer.DELTA_TWO);
         assertThat(listener.model).isEqualTo(MockOpenAiServer.MODEL);
         assertThat(listener.error).isNull();
+        assertThat(server.allRequestBodies()).hasSize(2);
         assertThat(server.lastRequestBody()).contains("\"stream\":true").contains("[1]");
+    }
+
+    @Test
+    void askStreamDirectGreetingEmitsEmptyCitationsAndStreamsAnswer() {
+        server.mode(MockOpenAiServer.Mode.STREAM_DIRECT);
+        RecordingListener listener = new RecordingListener();
+
+        service.askStream(RagAskRequest.simple("你好", Optional.empty(), 5), listener);
+
+        assertThat(listener.events).containsExactly("citations:0", "delta", "done");
+        assertThat(listener.text.toString()).isEqualTo(MockOpenAiServer.GREETING);
+        assertThat(listener.error).isNull();
     }
 
     @Test
@@ -174,13 +212,13 @@ class DefaultRagServiceTest {
     }
 
     @Test
-    void askStreamMidStreamFailureIsReportedToTheListener() {
+    void askStreamUpstreamFailureIsReportedToTheListener() {
         server.mode(MockOpenAiServer.Mode.SERVER_ERROR);
         RecordingListener listener = new RecordingListener();
 
         service.askStream(question(), listener);
 
-        assertThat(listener.events).containsExactly("citations:1", "error");
+        assertThat(listener.events).containsExactly("error");
         assertThat(listener.error).isNotNull();
         assertThat(listener.error.errorCode()).isEqualTo(RagErrorCode.LLM_UPSTREAM_ERROR);
     }

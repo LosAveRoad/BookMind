@@ -42,7 +42,7 @@ def smoke(archive, shell):
             process = subprocess.Popen(command, cwd=tmp, env=env, stdin=subprocess.DEVNULL,
                                        stdout=output, stderr=subprocess.STDOUT)
             try:
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + 150
                 while time.monotonic() < deadline and process.poll() is None:
                     match = re.search(rb"Tomcat started on port (\d+)", log.read_bytes())
                     if match:

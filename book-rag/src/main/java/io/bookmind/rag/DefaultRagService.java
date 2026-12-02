@@ -1,7 +1,15 @@
 package io.bookmind.rag;
 
-import io.bookmind.rag.OpenAiChatClient.ChatCompletion;
-import io.bookmind.rag.OpenAiChatClient.ChatPrompt;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.bookmind.rag.LuceneBookIndex.ChapterExcerpt;
+import io.bookmind.rag.LuceneBookIndex.IndexedBookInfo;
+import io.bookmind.rag.LuceneBookIndex.IndexedChapterInfo;
+import io.bookmind.rag.OpenAiChatClient.AgentMessage;
+import io.bookmind.rag.OpenAiChatClient.ToolCall;
+import io.bookmind.rag.OpenAiChatClient.TurnResult;
 import io.bookmind.rag.model.ChatMessage;
 import io.bookmind.rag.model.Citation;
 import io.bookmind.rag.model.RagAnswer;
@@ -12,26 +20,42 @@ import io.bookmind.spi.ParsedBook;
 import java.io.Closeable;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Default RAG orchestration: local Lucene retrieval followed by an OpenAI-compatible answer.
+ * Agentic Tool-Calling RAG orchestration backed by local Apache Lucene and an OpenAI-compatible LLM.
  *
- * <p>The generated answer and the grounded citations are always returned as separate fields,
- * so the frontend can render book evidence independently and jump back to the source locator.
+ * <p>Instead of blindly searching the raw user utterance before calling the model (which breaks on
+ * greetings, summaries, and cross-lingual queries), the LLM autonomously decides when and how to
+ * invoke local library tools ({@code list_indexed_books}, {@code search_books}, {@code read_chapter}).
+ * Every retrieved excerpt is assigned a sequential citation marker {@code [1]}, {@code [2]} and
+ * returned separately from the model answer so the UI can jump directly to the source chapter.
  */
 public class DefaultRagService implements RagService, Closeable {
 
-    private static final int EXCERPT_MAX_CHARS = 200;
+    private static final String TOOL_LIST_BOOKS = "list_indexed_books";
+    private static final String TOOL_SEARCH_BOOKS = "search_books";
+    private static final String TOOL_READ_CHAPTER = "read_chapter";
+
+    private static final int MAX_TOOL_ROUNDS = 4;
+    private static final int MAX_TOOL_TOP_K = 10;
+    private static final int EXCERPT_MAX_CHARS = 220;
+    private static final int READ_CHAPTER_MAX_CHARS = 2400;
 
     private final LuceneBookIndex index;
     private final OpenAiChatClient client;
+    private final ObjectMapper objectMapper;
+    private final List<ObjectNode> toolDefinitions;
 
     public DefaultRagService(LuceneBookIndex index, OpenAiChatClient client) {
         this.index = Objects.requireNonNull(index, "index must not be null");
         this.client = Objects.requireNonNull(client, "client must not be null");
+        this.objectMapper = new ObjectMapper();
+        this.toolDefinitions = buildToolDefinitions(this.objectMapper);
     }
 
     @Override
@@ -53,9 +77,23 @@ public class DefaultRagService implements RagService, Closeable {
     public RagAnswer ask(RagAskRequest request) {
         Objects.requireNonNull(request, "request must not be null");
         ensureConfigured();
-        List<Citation> citations = retrieveCitations(request);
-        ChatCompletion completion = client.complete(prompt(request, citations));
-        return new RagAnswer(request.question(), completion.content(), completion.model(), citations);
+
+        List<AgentMessage> messages = new ArrayList<>(initialMessages(request));
+        ToolSession session = new ToolSession(request);
+
+        for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+            TurnResult turn = client.completeTurn(messages, toolDefinitions);
+            if (!turn.hasToolCalls()) {
+                return new RagAnswer(request.question(), turn.content(), turn.model(), session.citations());
+            }
+            messages.add(AgentMessage.assistantToolCalls(turn.content(), turn.toolCalls()));
+            for (ToolCall call : turn.toolCalls()) {
+                messages.add(AgentMessage.toolResult(call.id(), session.execute(call)));
+            }
+        }
+
+        TurnResult finalTurn = client.completeTurn(messages, List.of());
+        return new RagAnswer(request.question(), finalTurn.content(), finalTurn.model(), session.citations());
     }
 
     @Override
@@ -63,10 +101,47 @@ public class DefaultRagService implements RagService, Closeable {
         Objects.requireNonNull(request, "request must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         ensureConfigured();
-        List<Citation> citations = retrieveCitations(request);
-        listener.onCitations(citations);
+
+        List<AgentMessage> messages = new ArrayList<>(initialMessages(request));
+        ToolSession session = new ToolSession(request);
+        boolean[] citationsEmitted = {false};
+        int lastEmittedCitationCount = 0;
+        String lastModel = client.model();
+
         try {
-            client.stream(prompt(request, citations), listener::onDelta, listener::onComplete);
+            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+                List<ObjectNode> roundTools = round < MAX_TOOL_ROUNDS ? toolDefinitions : List.of();
+                TurnResult turn = client.streamTurn(messages, roundTools, delta -> {
+                    if (!citationsEmitted[0]) {
+                        listener.onCitations(session.citations());
+                        citationsEmitted[0] = true;
+                    }
+                    listener.onDelta(delta);
+                });
+                if (!turn.model().isBlank()) {
+                    lastModel = turn.model();
+                }
+                if (!turn.hasToolCalls()) {
+                    if (!citationsEmitted[0]) {
+                        listener.onCitations(session.citations());
+                        citationsEmitted[0] = true;
+                    }
+                    listener.onComplete(lastModel);
+                    return;
+                }
+
+                messages.add(AgentMessage.assistantToolCalls(turn.content(), turn.toolCalls()));
+                for (ToolCall call : turn.toolCalls()) {
+                    messages.add(AgentMessage.toolResult(call.id(), session.execute(call)));
+                }
+                List<Citation> currentCitations = session.citations();
+                if (currentCitations.size() > lastEmittedCitationCount) {
+                    listener.onCitations(currentCitations);
+                    citationsEmitted[0] = true;
+                    lastEmittedCitationCount = currentCitations.size();
+                }
+            }
+            listener.onComplete(lastModel);
         } catch (RagException e) {
             listener.onError(e);
         }
@@ -84,58 +159,261 @@ public class DefaultRagService implements RagService, Closeable {
         }
     }
 
-    private List<Citation> retrieveCitations(RagAskRequest request) {
-        List<SearchHit> hits = index.search(request.question(), request.bookId(), request.topK());
-        if (hits.isEmpty()) {
-            throw new RagException(RagErrorCode.NO_EVIDENCE_FOUND,
-                    "No book evidence matched the question: " + request.question());
-        }
-        List<Citation> citations = new ArrayList<>(hits.size());
-        for (int i = 0; i < hits.size(); i++) {
-            SearchHit hit = hits.get(i);
-            citations.add(new Citation(
-                    i + 1,
-                    hit.bookId(),
-                    hit.bookTitle(),
-                    hit.chapterIndex(),
-                    hit.chapterTitle(),
-                    hit.locator(),
-                    excerpt(hit.snippet()),
-                    hit.score()
-            ));
-        }
-        return List.copyOf(citations);
-    }
-
-    private List<ChatPrompt> prompt(RagAskRequest request, List<Citation> citations) {
-        List<ChatPrompt> messages = new ArrayList<>();
-        messages.add(new ChatPrompt("system", systemPrompt(citations)));
+    private List<AgentMessage> initialMessages(RagAskRequest request) {
+        List<AgentMessage> messages = new ArrayList<>();
+        messages.add(AgentMessage.system(systemPrompt(request)));
         for (ChatMessage history : request.history()) {
-            messages.add(new ChatPrompt(history.role(), history.content()));
+            messages.add(new AgentMessage(history.role(), history.content(), List.of(), null));
         }
-        messages.add(new ChatPrompt("user", request.question()));
-        return List.copyOf(messages);
+        messages.add(AgentMessage.user(request.question()));
+        return messages;
     }
 
-    private String systemPrompt(List<Citation> citations) {
+    private String systemPrompt(RagAskRequest request) {
         StringBuilder builder = new StringBuilder();
-        builder.append("你是 BookMind 的 AI 伴读助手。只能依据下面列出的书籍原文证据回答，不得编造证据之外的内容。\n");
-        builder.append("引用规则：\n");
-        builder.append("1. 引用证据时必须使用 [序号] 标注，例如 [1]、[2]。\n");
-        builder.append("2. 证据不足时直接回答“书中未找到足够证据”，不要臆测。\n");
-        builder.append("3. 使用与提问相同的语言，回答简洁准确。\n\n");
-        builder.append("【书籍原文证据】\n");
-        for (Citation citation : citations) {
-            builder.append('[').append(citation.refNumber()).append("] 《").append(citation.bookTitle())
-                    .append("》 ").append(citation.chapterTitle())
-                    .append("（locator: ").append(citation.locator()).append("）\n")
-                    .append(citation.excerpt()).append("\n\n");
+        builder.append("你是 BookMind 的 AI 伴读助手，可以按需调用本地书库工具查阅用户的个人藏书。\n");
+        builder.append("工作原则：\n");
+        builder.append("1. 若用户仅在打招呼（如“你好”）、闲聊或询问你的能力，请直接友好自然回复，无需调用检索工具。\n");
+        builder.append("2. 若用户询问书籍内容、概念解释、观点核对、章节总结或书库里有哪些书，必须主动调用工具获取真实原文后再回答：\n");
+        builder.append("   - 使用 search_books 检索本地书库；若首次检索无结果，请主动换用更短的核心词、同义词或中英双语词（例如中文未命中时尝试英文对应词）再检索一次。\n");
+        builder.append("   - 使用 list_indexed_books 查看书库中已索引的书籍与章节目录。\n");
+        builder.append("   - 使用 read_chapter 按 bookId 与 chapterIndex 阅读特定章节正文（适合总结整章）。\n");
+        builder.append("3. 引用工具返回的原文片段时，必须严格使用工具输出中标注的 [序号] 角标（如 [1]、[2]），禁止编造未检索到的页码、书名或原文。\n");
+        builder.append("4. 若检索后书库中确实没有相关内容，请诚实告知用户“当前书库未检索到相关原文”，可简短补充常识并明确说明非书库原文。\n");
+        builder.append("5. 使用与用户提问相同的语言，回答清晰简洁。\n");
+
+        if (request.bookId().isPresent()) {
+            builder.append("\n【当前限定书籍】用户已在界面限定 bookId=\"")
+                    .append(request.bookId().get())
+                    .append("\"，调用工具时请聚焦该书。\n");
         }
         return builder.toString();
     }
 
-    private String excerpt(String snippet) {
-        String plain = snippet.replace("<mark>", "").replace("</mark>", "");
+    private static List<ObjectNode> buildToolDefinitions(ObjectMapper mapper) {
+        ObjectNode listBooksParams = mapper.createObjectNode();
+        listBooksParams.put("type", "object");
+        listBooksParams.putObject("properties");
+
+        ObjectNode searchParams = mapper.createObjectNode();
+        searchParams.put("type", "object");
+        ObjectNode searchProps = searchParams.putObject("properties");
+        ObjectNode queryProp = searchProps.putObject("query");
+        queryProp.put("type", "string");
+        queryProp.put("description", "精炼的检索关键词，可使用核心词、同义词或中英双语关键词");
+        ObjectNode bookIdProp = searchProps.putObject("bookId");
+        bookIdProp.put("type", "string");
+        bookIdProp.put("description", "可选：限定只检索某一本 bookId");
+        ObjectNode topKProp = searchProps.putObject("topK");
+        topKProp.put("type", "integer");
+        topKProp.put("description", "可选：返回条数（1-10），默认 5");
+        ArrayNode searchRequired = searchParams.putArray("required");
+        searchRequired.add("query");
+
+        ObjectNode readChapterParams = mapper.createObjectNode();
+        readChapterParams.put("type", "object");
+        ObjectNode readProps = readChapterParams.putObject("properties");
+        ObjectNode readBookId = readProps.putObject("bookId");
+        readBookId.put("type", "string");
+        readBookId.put("description", "书籍 ID（可从 list_indexed_books 或 search_books 获取）");
+        ObjectNode readChapterIdx = readProps.putObject("chapterIndex");
+        readChapterIdx.put("type", "integer");
+        readChapterIdx.put("description", "从 0 开始的章节索引");
+        ArrayNode readRequired = readChapterParams.putArray("required");
+        readRequired.add("bookId");
+        readRequired.add("chapterIndex");
+
+        return List.of(
+                toolSpec(mapper, TOOL_LIST_BOOKS,
+                        "列出当前本地书库中所有已索引的书籍、bookId 与章节目录，便于了解藏书或定位章节。",
+                        listBooksParams),
+                toolSpec(mapper, TOOL_SEARCH_BOOKS,
+                        "使用本地 Lucene BM25 全文检索书库原文片段，返回带 [序号] 的可引用证据。",
+                        searchParams),
+                toolSpec(mapper, TOOL_READ_CHAPTER,
+                        "读取指定书籍某一章节的正文内容并生成引用编号，适合总结章节或细读上下文。",
+                        readChapterParams)
+        );
+    }
+
+    private static ObjectNode toolSpec(
+            ObjectMapper mapper,
+            String name,
+            String description,
+            ObjectNode parameters
+    ) {
+        ObjectNode tool = mapper.createObjectNode();
+        tool.put("type", "function");
+        ObjectNode function = tool.putObject("function");
+        function.put("name", name);
+        function.put("description", description);
+        function.set("parameters", parameters);
+        return tool;
+    }
+
+    private String cleanExcerpt(String snippet) {
+        String plain = snippet == null ? "" : snippet.replace("<mark>", "").replace("</mark>", "");
         return plain.length() <= EXCERPT_MAX_CHARS ? plain : plain.substring(0, EXCERPT_MAX_CHARS);
+    }
+
+    private final class ToolSession {
+
+        private final RagAskRequest request;
+        private final Map<String, Citation> citationsByKey = new LinkedHashMap<>();
+
+        private ToolSession(RagAskRequest request) {
+            this.request = request;
+        }
+
+        private List<Citation> citations() {
+            return List.copyOf(citationsByKey.values());
+        }
+
+        private String execute(ToolCall call) {
+            JsonNode args = parseArgs(call.argumentsJson());
+            return switch (call.name()) {
+                case TOOL_LIST_BOOKS -> runListBooks();
+                case TOOL_SEARCH_BOOKS -> runSearchBooks(args);
+                case TOOL_READ_CHAPTER -> runReadChapter(args);
+                default -> "未知工具：" + call.name();
+            };
+        }
+
+        private String runListBooks() {
+            List<IndexedBookInfo> books = index.listIndexedBooks(request.bookId());
+            if (books.isEmpty()) {
+                return "当前书库中尚无已索引的书籍。";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("当前已索引书籍共 ").append(books.size()).append(" 本：\n");
+            for (IndexedBookInfo book : books) {
+                sb.append("- 《").append(book.bookTitle()).append("》 (bookId=").append(book.bookId())
+                        .append(", 共 ").append(book.chapters().size()).append(" 章)：");
+                int limit = Math.min(book.chapters().size(), 12);
+                for (int i = 0; i < limit; i++) {
+                    IndexedChapterInfo ch = book.chapters().get(i);
+                    if (i > 0) {
+                        sb.append("；");
+                    }
+                    sb.append('[').append(ch.chapterIndex()).append("] ").append(ch.chapterTitle())
+                            .append('(').append(ch.locator()).append(')');
+                }
+                if (book.chapters().size() > limit) {
+                    sb.append(" 等");
+                }
+                sb.append('\n');
+            }
+            return sb.toString();
+        }
+
+        private String runSearchBooks(JsonNode args) {
+            String query = args.path("query").asText("").trim();
+            if (query.isBlank()) {
+                return "检索失败：缺少 query 参数，请提供核心检索关键词。";
+            }
+            Optional<String> bookScope = request.bookId().isPresent()
+                    ? request.bookId()
+                    : optionalText(args.path("bookId"));
+            int requestedK = args.has("topK") ? args.path("topK").asInt(request.topK()) : request.topK();
+            int topK = Math.max(1, Math.min(MAX_TOOL_TOP_K, requestedK));
+
+            List<SearchHit> hits = index.search(query, bookScope, topK);
+            if (hits.isEmpty()) {
+                return "关键词「" + query + "」未命中任何原文片段。请尝试更短的核心词、同义词或英文对应词再次检索，"
+                        + "或调用 list_indexed_books 查看当前书库书目。";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("检索「").append(query).append("」命中 ").append(hits.size()).append(" 条原文证据：\n");
+            for (SearchHit hit : hits) {
+                Citation citation = registerCitation(
+                        hit.chunkId(),
+                        hit.bookId(),
+                        hit.bookTitle(),
+                        hit.chapterIndex(),
+                        hit.chapterTitle(),
+                        hit.locator(),
+                        cleanExcerpt(hit.snippet()),
+                        hit.score()
+                );
+                sb.append('[').append(citation.refNumber()).append("] 《").append(citation.bookTitle())
+                        .append("》 ").append(citation.chapterTitle())
+                        .append("（bookId=").append(citation.bookId())
+                        .append(", chapterIndex=").append(citation.chapterIndex())
+                        .append(", locator=").append(citation.locator()).append("）\n")
+                        .append(citation.excerpt()).append("\n\n");
+            }
+            return sb.toString();
+        }
+
+        private String runReadChapter(JsonNode args) {
+            String targetBookId = request.bookId().orElseGet(() -> args.path("bookId").asText("").trim());
+            if (targetBookId.isBlank()) {
+                return "读取失败：缺少 bookId 参数，请先调用 list_indexed_books 获取书籍 ID。";
+            }
+            if (!args.has("chapterIndex") || !args.get("chapterIndex").canConvertToInt()) {
+                return "读取失败：缺少有效的整数 chapterIndex 参数（从 0 开始）。";
+            }
+            int chapterIndex = args.get("chapterIndex").asInt();
+            Optional<ChapterExcerpt> chapterOpt = index.readChapter(targetBookId, chapterIndex, READ_CHAPTER_MAX_CHARS);
+            if (chapterOpt.isEmpty()) {
+                return "未找到 bookId=" + targetBookId + " 的第 " + chapterIndex + " 章。";
+            }
+            ChapterExcerpt chapter = chapterOpt.get();
+            Citation citation = registerCitation(
+                    chapter.bookId() + ":ch:" + chapter.chapterIndex(),
+                    chapter.bookId(),
+                    chapter.bookTitle(),
+                    chapter.chapterIndex(),
+                    chapter.chapterTitle(),
+                    chapter.locator(),
+                    cleanExcerpt(chapter.text()),
+                    1.0f
+            );
+            return "[" + citation.refNumber() + "] 《" + chapter.bookTitle() + "》 "
+                    + chapter.chapterTitle() + "（locator=" + chapter.locator() + "）正文：\n"
+                    + chapter.text();
+        }
+
+        private Citation registerCitation(
+                String key,
+                String bookId,
+                String bookTitle,
+                int chapterIndex,
+                String chapterTitle,
+                String locator,
+                String excerpt,
+                float score
+        ) {
+            Citation existing = citationsByKey.get(key);
+            if (existing != null) {
+                return existing;
+            }
+            int refNumber = citationsByKey.size() + 1;
+            Citation created = new Citation(
+                    refNumber, bookId, bookTitle, chapterIndex, chapterTitle, locator, excerpt, score
+            );
+            citationsByKey.put(key, created);
+            return created;
+        }
+
+        private JsonNode parseArgs(String argumentsJson) {
+            if (argumentsJson == null || argumentsJson.isBlank()) {
+                return objectMapper.createObjectNode();
+            }
+            try {
+                JsonNode parsed = objectMapper.readTree(argumentsJson);
+                return parsed.isObject() ? parsed : objectMapper.createObjectNode();
+            } catch (IOException ignored) {
+                return objectMapper.createObjectNode();
+            }
+        }
+
+        private Optional<String> optionalText(JsonNode node) {
+            if (node == null || !node.isTextual()) {
+                return Optional.empty();
+            }
+            String value = node.asText("").trim();
+            return value.isEmpty() ? Optional.empty() : Optional.of(value);
+        }
     }
 }

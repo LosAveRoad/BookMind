@@ -27,7 +27,7 @@
 ### 核心亮点
 
 - **按工作区组织的个人书架与沉浸式阅读器**：支持「扫描本地文件夹一键导入」与「挂载本机目录路径直接扫描」两种工作区接入方式，书架按工作区分组与切换（不再按 TXT/PDF 割裂分类）；内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析，配备 React Bits 聚光灯精装书架卡片，以及支持字号调节、暖纸/素白/夜读主题与书签进度记忆的在线阅读器。
-- **跨书精准溯源的流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文切片索引，结合 **OpenAI 兼容接口**（支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama，既支持网页「模型配置」持久化保存至本机 `data/llm-settings.json` 立即生效，也支持环境变量注入）通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 实时输出带 `[1][2]` 引用角标的伴读回答；界面配备 Grok Bot 风格伴读交互与多会话历史自动持久化，严格区分「模型回答」与「原文引用证据」，安全高亮 Lucene 命中词，点击引用直达原文章节并精准高亮定位。
+- **Agentic Tool-Calling 流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文索引，并将书库能力封装为 OpenAI Function Calling 工具（`list_indexed_books`、`search_books`、`read_chapter`）交给大模型按需自主调用——日常寒暄直接对话不误报错，涉及藏书时由模型主动检索（支持多轮改写与中英双语关键词扩展）、收集 `[1][2]` 引用并通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 流式作答；支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama（网页顶部与「AI 伴读」一键配置并持久保存至 `data/llm-settings.json` 立即生效），配备 Grok Bot 伴读交互与多会话历史自动持久化，点击引用直达原文章节并高亮。
 - **编译期 + 运行期双重物理隔离插件生态**：独立扩展模块 `book-plugin-pdf`（基于 Apache PDFBox 3）仅以 `provided` 依赖零三方依赖的 `book-spi`，由 Maven Enforcer 编译期封禁对核心模块的依赖；运行期将独立插件 JAR 放入 `./plugins/` 重启即生效——**无需修改核心源码、无需重打包宿主主 JAR（SHA-256 零变化）**，同时解锁书架 PDF 阅读与跨书 RAG 伴读。
 - **故障隔离与确定性边界**：坏文件、加密 PDF、纯扫描空文本 PDF、不兼容 SPI 版本、插件超时或未配置 LLM API Key 均被隔离为规范错误码，绝不拖垮宿主和其他书籍。
 

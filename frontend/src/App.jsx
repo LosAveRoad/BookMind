@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { Blocks, BookOpen, Library, Sparkles } from 'lucide-react';
+import { Blocks, BookOpen, KeyRound, Library, Sparkles } from 'lucide-react';
 import Bookshelf from './Bookshelf.jsx';
 import Companion from './Companion.jsx';
 import Plugins from './Plugins.jsx';
@@ -135,9 +135,20 @@ export default function App() {
           })}
         </nav>
 
-        <div className="bm-status" data-testid="health-badge">
-          <span className={`health-dot ${health.status === 'UP' ? 'online' : ''}`} />
-          <span>后端状态: <strong>{health.status}</strong> · SPI v{health.spiApiVersion}</span>
+        <div className="bm-header-right">
+          <button
+            type="button"
+            className={`bm-key-shortcut ${health.llmConfigured ? 'configured' : ''}`}
+            onClick={openCompanionSettings}
+            title="配置 OpenAI / DeepSeek / 通义千问等伴读模型与 API Key"
+          >
+            <KeyRound size={13} aria-hidden="true" />
+            <span>{health.llmConfigured ? (health.llmModel || '模型已配') : '配置 API Key'}</span>
+          </button>
+          <div className="bm-status" data-testid="health-badge">
+            <span className={`health-dot ${health.status === 'UP' ? 'online' : ''}`} />
+            <span>后端状态: <strong>{health.status}</strong> · SPI v{health.spiApiVersion}</span>
+          </div>
         </div>
       </header>
 

@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   ArrowUp,
   Check,
-  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
@@ -80,11 +79,21 @@ function HighlightedExcerpt({ text }) {
   });
 }
 
+function renderInlineFormatting(text, keyPrefix) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((segment, idx) => {
+    const bold = /^\*\*([^*]+)\*\*$/.exec(segment);
+    if (bold) {
+      return <strong key={`${keyPrefix}-b-${idx}`}>{bold[1]}</strong>;
+    }
+    return <React.Fragment key={`${keyPrefix}-t-${idx}`}>{segment}</React.Fragment>;
+  });
+}
+
 function answerWithCitations(content, citations, onOpenCitation) {
   return content.split(/(\[\d+\])/g).map((part, index) => {
     const match = /^\[(\d+)\]$/.exec(part);
     const citation = match ? citations.find((item) => item.refNumber === Number(match[1])) : null;
-    if (!citation) return <React.Fragment key={index}>{part}</React.Fragment>;
+    if (!citation) return <React.Fragment key={index}>{renderInlineFormatting(part, index)}</React.Fragment>;
     return (
       <button
         key={index}
@@ -449,7 +458,7 @@ export default function Companion({
           <div>
             <span className="companion-status"><i className={`status-dot ${botState}`} /><ShinyText text={botStatus} /></span>
             <h2><GradientText>AI 伴读</GradientText></h2>
-            <p>先在本机书库检索原文，再交给 OpenAI 兼容模型作答；回答与证据严格分区，对话历史自动保存。</p>
+            <p>AI 按需自主调用本地书库检索与章节阅读工具；日常问答直接对话，涉及藏书自动召回并标注 [1][2] 原文引用。</p>
           </div>
         </div>
         <div className="companion-controls">
@@ -466,19 +475,16 @@ export default function Companion({
             </button>
             <label className="scope-field">
               <span>检索范围</span>
-              <span className="select-wrap">
-                <select aria-label="检索范围" value={scope} onChange={(event) => setScope(event.target.value)}>
-                  <option value="">全部书籍</option>
-                  {groupedBooks.length > 1
-                    ? groupedBooks.map(([wsName, wsBooks]) => (
-                      <optgroup key={wsName} label={wsName}>
-                        {wsBooks.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
-                      </optgroup>
-                    ))
-                    : books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
-                </select>
-                <ChevronDown size={13} className="select-chevron" aria-hidden="true" />
-              </span>
+              <select aria-label="检索范围" value={scope} onChange={(event) => setScope(event.target.value)}>
+                <option value="">全部书籍</option>
+                {groupedBooks.length > 1
+                  ? groupedBooks.map(([wsName, wsBooks]) => (
+                    <optgroup key={wsName} label={wsName}>
+                      {wsBooks.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
+                    </optgroup>
+                  ))
+                  : books.map((book) => <option key={book.id} value={book.id}>{book.title}</option>)}
+              </select>
             </label>
           </div>
           <div className="companion-mode-row">

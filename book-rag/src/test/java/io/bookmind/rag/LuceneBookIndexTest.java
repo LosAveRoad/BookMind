@@ -175,4 +175,22 @@ class LuceneBookIndexTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void listsIndexedBookCatalogAndReadsOrderedChapterContent() {
+        index.indexBook("b1", book("开源导论",
+                chapter(0, "第一章 总览", "chapter:1", "开源协作原则。"),
+                chapter(1, "第二章 插件", "chapter:2", "独立类加载器隔离插件。")));
+
+        var catalog = index.listIndexedBooks(Optional.empty());
+        assertThat(catalog).hasSize(1);
+        assertThat(catalog.get(0).bookTitle()).isEqualTo("开源导论");
+        assertThat(catalog.get(0).chapters()).hasSize(2);
+        assertThat(catalog.get(0).chapters().get(1).locator()).isEqualTo("chapter:2");
+
+        var chapter = index.readChapter("b1", 1, 1000);
+        assertThat(chapter).isPresent();
+        assertThat(chapter.get().text()).contains("独立类加载器隔离插件");
+        assertThat(index.readChapter("b1", 99, 1000)).isEmpty();
+    }
 }
