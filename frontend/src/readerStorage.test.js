@@ -1,11 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readReaderPosition, writeReaderPosition } from './readerStorage.js';
 
 describe('readerStorage', () => {
   beforeEach(() => {
-    vi.restoreAllMocks();
     localStorage.clear();
   });
+  afterEach(() => vi.unstubAllGlobals());
 
   it('keeps progress and bookmarks separate for each book', () => {
     writeReaderPosition('book-1', { chapterIndex: 2, scrollTop: 320 });
@@ -29,10 +29,13 @@ describe('readerStorage', () => {
   });
 
   it('does not interrupt reading when storage is unavailable', () => {
-    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
-    vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+    const blocked = () => { throw new Error('blocked'); };
+    const storage = { setItem: vi.fn(blocked), getItem: vi.fn(blocked) };
+    vi.stubGlobal('localStorage', storage);
 
     expect(() => writeReaderPosition('book-1', { chapterIndex: 0, scrollTop: 0 })).not.toThrow();
     expect(readReaderPosition('book-1')).toBeNull();
+    expect(storage.setItem).toHaveBeenCalledOnce();
+    expect(storage.getItem).toHaveBeenCalledOnce();
   });
 });
