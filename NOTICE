@@ -3,12 +3,14 @@ Copyright 2026 BookMind Contributors
 
 This product includes software developed by third-party open-source projects,
 including:
-- Spring Boot (Apache License 2.0)
-- Apache Lucene (Apache License 2.0)
-- Apache PDFBox (Apache License 2.0)
+- Spring Boot 3.3.5 (Apache License 2.0)
+- Apache Lucene 9.12.0 (Apache License 2.0)
+- Apache PDFBox 3.0.3 (Apache License 2.0)
 - JUnit 5 (Eclipse Public License 2.0)
 - AssertJ (Apache License 2.0)
-- React & Vite (MIT License)
+- React 18 & Vite 5 & Vitest (MIT License)
+- lucide-react (ISC License)
+- motion (MIT License)
 
 Architectural concepts were inspired by open-source projects including Komga
 (MIT), PF4J (Apache-2.0), and LangChain4j (Apache-2.0). All source code in this
