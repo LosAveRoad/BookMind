@@ -136,4 +136,15 @@ describe('Reader', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('正文接口不可用');
     expect(screen.getByRole('button', { name: '重新加载' })).toBeInTheDocument();
   });
+
+  it('persists reader font size and theme preferences', async () => {
+    const { container } = render(<Reader book={BOOK} onBackToShelf={vi.fn()} />);
+    await screen.findByText('第一段 Alpha beta alpha。');
+
+    fireEvent.click(screen.getByRole('button', { name: '增大字号' }));
+    fireEvent.click(screen.getByRole('button', { name: '夜读' }));
+
+    expect(container.querySelector('.reading-panel')).toHaveClass('theme-night');
+    expect(JSON.parse(localStorage.getItem('bookmind:reader:prefs'))).toEqual({ fontSize: 17, theme: 'night' });
+  });
 });

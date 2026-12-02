@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import App from './App.jsx';
+import App, { extractCitationKeyword } from './App.jsx';
 
 const CITATION = {
   refNumber: 1,
@@ -14,7 +14,12 @@ const CITATION = {
 };
 
 vi.mock('./Bookshelf.jsx', () => ({
-  default: ({ onOpenBook }) => <section><h2>个人书架</h2><button type="button" onClick={() => onOpenBook({ id: 'book-1', title: '测试书籍' })}>阅读测试书籍</button></section>
+  default: ({ onOpenBook }) => (
+    <section>
+      <h2>个人书架</h2>
+      <button type="button" onClick={() => onOpenBook({ id: 'book-1', title: '测试书籍' })}>阅读测试书籍</button>
+    </section>
+  )
 }));
 vi.mock('./Companion.jsx', async () => {
   const { default: React } = await vi.importActual('react');
@@ -26,23 +31,34 @@ vi.mock('./Companion.jsx', async () => {
           <h2>AI 伴读</h2>
           <button type="button" onClick={() => setTurns((value) => value + 1)}>记录对话</button>
           <p>已记录 {turns} 轮</p>
-          <button type="button" onClick={() => onOpenCitation({
-            refNumber: 1,
-            bookId: 'book-2',
-            bookTitle: 'RAG 检索手册',
-            chapterIndex: 1,
-            locator: 'page:3',
-            excerpt: '蓝鹭校验词用于验证引用定位是否正确。'
-          })}>打开引用</button>
+          <button
+            type="button"
+            onClick={() => onOpenCitation({
+              refNumber: 1,
+              bookId: 'book-2',
+              bookTitle: 'RAG 检索手册',
+              chapterIndex: 1,
+              locator: 'page:3',
+              excerpt: '蓝鹭校验词用于验证引用定位是否正确。'
+            })}
+          >
+            打开引用
+          </button>
         </section>
       );
     }
   };
 });
 vi.mock('./Reader.jsx', () => ({
-  default: ({ book, onBackToShelf, target }) => book
-    ? <section><h2>正在阅读 {book.title}</h2><p>定位 {target?.locator || '无'} · 关键词 {target?.keyword || '无'}</p><button type="button" onClick={onBackToShelf}>测试返回书架</button></section>
-    : <p>尚未选择书籍</p>
+  default: ({ book, onBackToShelf, target }) => (book
+    ? (
+      <section>
+        <h2>正在阅读 {book.title}</h2>
+        <p>定位 {target?.locator || '无'} · 关键词 {target?.keyword || '无'}</p>
+        <button type="button" onClick={onBackToShelf}>测试返回书架</button>
+      </section>
+    )
+    : <p>尚未选择书籍</p>)
 }));
 
 describe('BookMind App shell', () => {
@@ -79,6 +95,12 @@ describe('BookMind App shell', () => {
 
     expect(screen.getByRole('heading', { name: '正在阅读 RAG 检索手册' })).toBeInTheDocument();
     expect(screen.getByText(`定位 ${CITATION.locator} · 关键词 ${CITATION.excerpt}`)).toBeInTheDocument();
+  });
+
+  it('extracts clean highlight keywords from explicit search queries and Lucene <mark> tags', () => {
+    expect(extractCitationKeyword({ searchKeyword: '蓝鹭', rawExcerpt: '很长一段文本' })).toBe('蓝鹭');
+    expect(extractCitationKeyword({ rawExcerpt: '搜索“<mark>蓝</mark><mark>鹭</mark>校验词”来验证' })).toBe('蓝鹭');
+    expect(extractCitationKeyword({ excerpt: '第一行标题\n第二行内容' })).toBe('第一行标题');
   });
 
   it('keeps the companion conversation mounted while jumping to a citation', () => {

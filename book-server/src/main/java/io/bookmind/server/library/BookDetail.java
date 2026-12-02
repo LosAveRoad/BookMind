@@ -16,7 +16,9 @@ public record BookDetail(
         boolean hasCover,
         Map<String, String> extraMetadata,
         String fileName,
-        Instant importedAt
+        Instant importedAt,
+        String workspace,
+        String workspaceName
 ) {
     public BookDetail {
         extraMetadata = extraMetadata == null ? Map.of() : Map.copyOf(extraMetadata);

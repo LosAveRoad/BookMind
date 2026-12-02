@@ -1,5 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { askRagStream, deleteBook, getBook, getChapter, getChapters, getHealth, getLibraryStatus, listBooks, listPlugins, scanLibrary, searchRag, uploadBook } from './api.js';
+import {
+  askRagStream,
+  createWorkspace,
+  deleteBook,
+  deleteWorkspace,
+  getBook,
+  getChapter,
+  getChapters,
+  getHealth,
+  getLibraryStatus,
+  listBooks,
+  listPlugins,
+  listWorkspaces,
+  scanLibrary,
+  scanWorkspace,
+  searchRag,
+  uploadBook
+} from './api.js';
 
 function streamingResponse(chunks) {
   let index = 0;
@@ -21,10 +38,34 @@ function streamingResponse(chunks) {
 describe('library API client', () => {
   beforeEach(() => { vi.restoreAllMocks(); });
 
-  it('encodes filters and returns book summaries', async () => {
+  it('encodes workspace, format and keyword filters and returns book summaries', async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] });
-    await listBooks({ format: 'txt', query: '分布式 系统' });
-    expect(fetch).toHaveBeenCalledWith('/api/books?format=txt&q=%E5%88%86%E5%B8%83%E5%BC%8F+%E7%B3%BB%E7%BB%9F', undefined);
+    await listBooks({ workspace: 'ws-1', format: 'txt', query: '分布式 系统' });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/books?workspace=ws-1&format=txt&q=%E5%88%86%E5%B8%83%E5%BC%8F+%E7%B3%BB%E7%BB%9F',
+      undefined
+    );
+  });
+
+  it('calls workspace list, create, scan and delete endpoints', async () => {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [] })
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => ({ workspace: { id: 'ws-1' } }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ scannedCount: 2 }) })
+      .mockResolvedValueOnce({ ok: true, status: 204 });
+
+    await listWorkspaces();
+    await createWorkspace({ name: '课程', path: '/tmp/books' });
+    await scanWorkspace('ws / 1');
+    await expect(deleteWorkspace('ws / 1')).resolves.toBeNull();
+
+    expect(fetch.mock.calls.map(([url, options]) => [url, options?.method || 'GET'])).toEqual([
+      ['/api/workspaces', 'GET'],
+      ['/api/workspaces', 'POST'],
+      ['/api/workspaces/ws%20%2F%201/scan', 'POST'],
+      ['/api/workspaces/ws%20%2F%201', 'DELETE']
+    ]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ name: '课程', path: '/tmp/books' });
   });
 
   it('preserves structured backend error codes', async () => {
@@ -36,15 +77,16 @@ describe('library API client', () => {
     await expect(listBooks()).rejects.toMatchObject({ code: 'UNSUPPORTED_FORMAT', status: 422, message: 'PDF plugin unavailable' });
   });
 
-  it('uses multipart upload without manually setting Content-Type', async () => {
+  it('uses multipart upload without manually setting Content-Type and supports workspace param', async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({ id: 'b1' }) });
     const file = new File(['content'], 'demo.txt', { type: 'text/plain' });
-    await uploadBook(file);
+    await uploadBook(file, { workspace: 'ws-2' });
     const [url, options] = fetch.mock.calls[0];
     expect(url).toBe('/api/books/upload');
     expect(options.method).toBe('POST');
     expect(options.body).toBeInstanceOf(FormData);
     expect(options.body.get('file')).toBe(file);
+    expect(options.body.get('workspace')).toBe('ws-2');
     expect(options.headers).toBeUndefined();
   });
 

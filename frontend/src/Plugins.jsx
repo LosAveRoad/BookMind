@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import { Boxes, Cpu, LoaderCircle, Package, Plug, RefreshCw } from 'lucide-react';
 import { getHealth, listPlugins } from './api.js';
 import Icon from './Icon.jsx';
@@ -31,40 +32,46 @@ function normalizePlugins(result) {
   }));
 }
 
-function PluginCard({ plugin }) {
+function PluginCard({ plugin, index }) {
   const meta = STATUS_META[plugin.status];
   return (
-    <SpotlightCard className={`plugin-card status-${plugin.status.toLowerCase()}`} spotlightColor="rgba(32, 33, 31, 0.055)">
-      <header className="plugin-card-head">
-        <div>
-          <span className={`plugin-badge ${plugin.status.toLowerCase()}`}><i className="plugin-dot" />{meta.label}</span>
-          <h3>{plugin.name}</h3>
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.22, delay: Math.min(index * 0.04, 0.2), ease: 'easeOut' }}
+    >
+      <SpotlightCard className={`plugin-card status-${plugin.status.toLowerCase()}`} spotlightColor="rgba(75, 97, 74, 0.08)">
+        <header className="plugin-card-head">
+          <div>
+            <span className={`plugin-badge ${plugin.status.toLowerCase()}`}><i className="plugin-dot" />{meta.label}</span>
+            <h3>{plugin.name}</h3>
+          </div>
+          <span className={plugin.builtin ? 'plugin-origin builtin' : 'plugin-origin external'}>{plugin.builtin ? '内置' : '外部 JAR'}</span>
+        </header>
+
+        <p className="plugin-desc">{plugin.description || '该插件未提供描述信息。'}</p>
+
+        <dl className="plugin-meta">
+          <div><dt>版本</dt><dd>{plugin.version}</dd></div>
+          <div><dt>SPI</dt><dd>v{plugin.spiApiVersion}</dd></div>
+          <div><dt>作者</dt><dd>{plugin.author}</dd></div>
+          <div><dt>来源</dt><dd title={plugin.source || '内置模块'}>{plugin.source || '内置模块'}</dd></div>
+        </dl>
+
+        <div className="plugin-extensions" aria-label={`${plugin.name} 支持的格式`}>
+          {plugin.extensions.length
+            ? plugin.extensions.map((ext) => <span key={ext} className="extension-chip">{String(ext).toUpperCase()}</span>)
+            : <span className="extension-chip muted">未声明格式</span>}
         </div>
-        <span className={plugin.builtin ? 'plugin-origin builtin' : 'plugin-origin external'}>{plugin.builtin ? '内置' : '外部 JAR'}</span>
-      </header>
 
-      <p className="plugin-desc">{plugin.description || '该插件未提供描述信息。'}</p>
-
-      <dl className="plugin-meta">
-        <div><dt>版本</dt><dd>{plugin.version}</dd></div>
-        <div><dt>SPI</dt><dd>v{plugin.spiApiVersion}</dd></div>
-        <div><dt>作者</dt><dd>{plugin.author}</dd></div>
-        <div><dt>来源</dt><dd title={plugin.source || '内置模块'}>{plugin.source || '内置模块'}</dd></div>
-      </dl>
-
-      <div className="plugin-extensions" aria-label={`${plugin.name} 支持的格式`}>
-        {plugin.extensions.length
-          ? plugin.extensions.map((ext) => <span key={ext} className="extension-chip">{String(ext).toUpperCase()}</span>)
-          : <span className="extension-chip muted">未声明格式</span>}
-      </div>
-
-      {plugin.reason && (
-        <p className="plugin-reason" role="status">
-          <Icon name="alert" size={14} />
-          <span><strong>隔离诊断</strong>{plugin.reason}</span>
-        </p>
-      )}
-    </SpotlightCard>
+        {plugin.reason && (
+          <p className="plugin-reason" role="status">
+            <Icon name="alert" size={14} />
+            <span><strong>隔离诊断</strong>{plugin.reason}</span>
+          </p>
+        )}
+      </SpotlightCard>
+    </motion.div>
   );
 }
 
@@ -95,7 +102,10 @@ export default function Plugins() {
 
   useEffect(() => { load(); }, [load]);
 
-  const counts = STATUS_ORDER.reduce((acc, status) => ({ ...acc, [status]: plugins.filter((plugin) => plugin.status === status).length }), {});
+  const counts = STATUS_ORDER.reduce(
+    (acc, status) => ({ ...acc, [status]: plugins.filter((plugin) => plugin.status === status).length }),
+    {}
+  );
   const externalCount = plugins.filter((plugin) => !plugin.builtin).length;
   const visible = statusFilter === 'ALL' ? plugins : plugins.filter((plugin) => plugin.status === statusFilter);
 
@@ -106,9 +116,9 @@ export default function Plugins() {
     <div className="plugins-view">
       <section className="plugins-heading">
         <div>
-          <span className="eyebrow">EXTENSIONS</span>
-          <h2><GradientText colors={['#20211f', '#6f746b', '#20211f']}>扩展插件管理</GradientText></h2>
-          <p>内置解析器与外部 plugins/ 目录中的格式插件一览，状态异常时会给出隔离诊断原因。</p>
+          <span className="eyebrow">EXTENSIONS · ISOLATED SPI</span>
+          <h2><GradientText colors={['#1c1e1a', '#5b6757', '#1c1e1a']}>扩展插件管理</GradientText></h2>
+          <p>内置解析器与外部 plugins/ 目录中的独立格式插件一览；插件异常或版本不兼容时自动沙箱隔离并呈现诊断信息。</p>
         </div>
         <button className="secondary-button" type="button" onClick={() => load({ silent: true })} disabled={loading || refreshing}>
           <RefreshCw size={15} className={refreshing ? 'spin' : ''} />
@@ -118,15 +128,15 @@ export default function Plugins() {
 
       <section className="runtime-strip" aria-label="运行时状态">
         <article className="runtime-card">
-          <Cpu size={16} />
+          <Cpu size={17} />
           <div><span>服务状态</span><strong>{healthError ? '不可达' : health?.status || '—'}</strong></div>
         </article>
         <article className="runtime-card">
-          <Package size={16} />
+          <Package size={17} />
           <div><span>插件 SPI 版本</span><strong>{healthError ? '—' : `v${health?.spiApiVersion || '—'}`}</strong></div>
         </article>
         <article className={`runtime-card model ${configured ? 'configured' : 'unconfigured'}`}>
-          <Plug size={16} />
+          <Plug size={17} />
           <div>
             <span>伴读模型</span>
             <strong data-testid="model-badge">{modelLabel}</strong>
@@ -161,7 +171,7 @@ export default function Plugins() {
           {[1, 2, 3].map((item) => <div className="plugin-card skeleton" key={item}><div className="skeleton-lines"><span /><span /><span /></div></div>)}
         </div>
       ) : visible.length ? (
-        <div className="plugin-grid">{visible.map((plugin) => <PluginCard key={plugin.id} plugin={plugin} />)}</div>
+        <div className="plugin-grid">{visible.map((plugin, index) => <PluginCard key={plugin.id} plugin={plugin} index={index} />)}</div>
       ) : !error && (
         <div className="empty-state">
           <Plug size={32} />

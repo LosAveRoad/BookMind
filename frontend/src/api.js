@@ -29,17 +29,40 @@ async function request(path, options) {
   return response.status === 204 ? null : response.json();
 }
 
-export function listBooks({ format = '', query = '' } = {}) {
+export function listWorkspaces() {
+  return request('/api/workspaces');
+}
+
+export function createWorkspace({ name = '', path = '' } = {}) {
+  return request('/api/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, path })
+  });
+}
+
+export function scanWorkspace(id) {
+  return request(`/api/workspaces/${encodeURIComponent(id)}/scan`, { method: 'POST' });
+}
+
+export function deleteWorkspace(id) {
+  return request(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export function listBooks({ workspace = '', format = '', query = '' } = {}) {
   const params = new URLSearchParams();
+  if (workspace) params.set('workspace', workspace);
   if (format) params.set('format', format);
   if (query) params.set('q', query);
   const suffix = params.size ? `?${params.toString()}` : '';
   return request(`/api/books${suffix}`);
 }
 
-export function uploadBook(file) {
+export function uploadBook(file, { workspace = '', fileName = '' } = {}) {
   const body = new FormData();
-  body.append('file', file);
+  if (fileName) body.append('file', file, fileName);
+  else body.append('file', file);
+  if (workspace) body.append('workspace', workspace);
   return request('/api/books/upload', { method: 'POST', body });
 }
 

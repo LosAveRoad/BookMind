@@ -35,19 +35,28 @@ public class BookController {
 
     @GetMapping
     public List<BookSummary> listBooks(
+            @RequestParam(name = "workspace", required = false) String workspace,
             @RequestParam(name = "format", required = false) String format,
             @RequestParam(name = "q", required = false) String query
     ) {
-        return libraryService.listBooks(Optional.ofNullable(format), Optional.ofNullable(query));
+        return libraryService.listBooks(
+                Optional.ofNullable(workspace),
+                Optional.ofNullable(format),
+                Optional.ofNullable(query)
+        );
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<BookDetail> uploadBook(@RequestParam("file") MultipartFile file)
-            throws IOException, PluginException {
+    public ResponseEntity<BookDetail> uploadBook(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(name = "workspace", required = false) String workspace
+    ) throws IOException, PluginException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("Uploaded file must not be empty");
         }
-        BookDetail created = libraryService.uploadBook(file.getOriginalFilename(), file.getBytes());
+        BookDetail created = libraryService.uploadBook(
+                file.getOriginalFilename(), file.getBytes(), Optional.ofNullable(workspace)
+        );
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 

@@ -10,6 +10,8 @@ public record BookSummary(
         String language,
         String format,
         int chapterCount,
-        boolean hasCover
+        boolean hasCover,
+        String workspace,
+        String workspaceName
 ) {
 }
