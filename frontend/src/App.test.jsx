@@ -99,6 +99,10 @@ describe('BookMind App shell', () => {
 
   it('extracts clean highlight keywords from explicit search queries and Lucene <mark> tags', () => {
     expect(extractCitationKeyword({ searchKeyword: '蓝鹭', rawExcerpt: '很长一段文本' })).toBe('蓝鹭');
+    expect(extractCitationKeyword({
+      searchKeyword: '寿司',
+      rawExcerpt: 'In traditional Tokyo Edomae sushi, precision begins with shari.'
+    })).toBe('In traditional Tokyo Edo');
     expect(extractCitationKeyword({ rawExcerpt: '搜索“<mark>蓝</mark><mark>鹭</mark>校验词”来验证' })).toBe('蓝鹭');
     expect(extractCitationKeyword({ excerpt: '第一行标题\n第二行内容' })).toBe('第一行标题');
   });

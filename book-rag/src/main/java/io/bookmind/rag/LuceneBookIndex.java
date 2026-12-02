@@ -7,18 +7,23 @@ import org.apache.lucene.analysis.Analyzer;
 import org.apache.lucene.analysis.cn.smart.SmartChineseAnalyzer;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
+import org.apache.lucene.document.KnnFloatVectorField;
 import org.apache.lucene.document.StringField;
 import org.apache.lucene.document.TextField;
 import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.FieldInfo;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.queryparser.classic.MultiFieldQueryParser;
 import org.apache.lucene.queryparser.classic.ParseException;
 import org.apache.lucene.queryparser.classic.QueryParser;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.KnnFloatVectorQuery;
 import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
@@ -46,11 +51,13 @@ import java.util.Optional;
 import java.util.TreeMap;
 
 /**
- * Local Apache Lucene BM25 index for chapter chunks.
+ * Local Apache Lucene hybrid BM25 + native KNN vector index for chapter chunks.
  *
- * <p>Uses {@link SmartChineseAnalyzer} for Chinese tokenization and Lucene's default
- * {@code BM25Similarity} for ranking. Documents are replaced per {@code bookId}, so
- * re-scanning a library never duplicates chunks.
+ * <p>Uses {@link SmartChineseAnalyzer} with {@code BM25Similarity} for lexical recall and, when
+ * one or more {@link EmbeddingProvider}s are configured, stores dense L2-normalized vectors in
+ * Apache Lucene {@link KnnFloatVectorField}s and fuses BM25 + {@link KnnFloatVectorQuery} results
+ * via Reciprocal Rank Fusion (RRF). Documents are replaced per {@code bookId}, so re-scanning a
+ * library never duplicates chunks.
  */
 public class LuceneBookIndex implements Closeable {
 
@@ -71,21 +78,41 @@ public class LuceneBookIndex implements Closeable {
     private static final int SNIPPET_MAX_CHARS = 120;
     private static final int MAX_SCAN_DOCS = 10_000;
     private static final int MAX_CHAPTER_CHUNKS = 200;
+    private static final int MIN_CANDIDATE_K = 12;
+    private static final int CANDIDATE_MULTIPLIER = 3;
+    private static final float RRF_K = 60.0f;
 
     private final Directory directory;
     private final Analyzer analyzer;
     private final IndexWriter writer;
     private final ChapterChunker chunker;
+    private final List<EmbeddingProvider> embeddingProviders;
     private final Object lock = new Object();
 
     /**
-     * Opens (or creates) a file-system index at {@code indexPath}.
+     * Opens (or creates) a file-system index at {@code indexPath} in pure BM25 mode.
      *
      * @param indexPath {@code bookmind.data-dir/lucene-index}
      * @throws IOException when the directory or index cannot be opened
      */
     public LuceneBookIndex(Path indexPath) throws IOException {
-        this(FSDirectory.open(Files.createDirectories(indexPath)), new SmartChineseAnalyzer(), new ChapterChunker());
+        this(indexPath, List.of());
+    }
+
+    /**
+     * Opens (or creates) a file-system index at {@code indexPath} with optional vector providers.
+     *
+     * @param indexPath          {@code bookmind.data-dir/lucene-index}
+     * @param embeddingProviders dense vector providers for hybrid BM25 + KNN retrieval
+     * @throws IOException when the directory or index cannot be opened
+     */
+    public LuceneBookIndex(Path indexPath, List<EmbeddingProvider> embeddingProviders) throws IOException {
+        this(
+                FSDirectory.open(Files.createDirectories(indexPath)),
+                new SmartChineseAnalyzer(),
+                new ChapterChunker(),
+                embeddingProviders
+        );
     }
 
     /**
@@ -96,16 +123,79 @@ public class LuceneBookIndex implements Closeable {
      * @throws IOException when the index writer cannot be opened
      */
     public LuceneBookIndex(Directory directory, ChapterChunker chunker) throws IOException {
-        this(directory, new SmartChineseAnalyzer(), chunker);
+        this(directory, new SmartChineseAnalyzer(), chunker, List.of());
+    }
+
+    /**
+     * Opens an index over an arbitrary Lucene {@link Directory} with one {@link EmbeddingProvider}.
+     *
+     * @param directory         Lucene directory
+     * @param chunker           chapter chunker
+     * @param embeddingProvider dense vector provider
+     * @throws IOException when the index writer cannot be opened
+     */
+    public LuceneBookIndex(
+            Directory directory,
+            ChapterChunker chunker,
+            EmbeddingProvider embeddingProvider
+    ) throws IOException {
+        this(
+                directory,
+                new SmartChineseAnalyzer(),
+                chunker,
+                embeddingProvider == null ? List.of() : List.of(embeddingProvider)
+        );
     }
 
     public LuceneBookIndex(Directory directory, Analyzer analyzer, ChapterChunker chunker) throws IOException {
+        this(directory, analyzer, chunker, List.of());
+    }
+
+    public LuceneBookIndex(
+            Directory directory,
+            Analyzer analyzer,
+            ChapterChunker chunker,
+            List<EmbeddingProvider> embeddingProviders
+    ) throws IOException {
         this.directory = Objects.requireNonNull(directory, "directory must not be null");
         this.analyzer = Objects.requireNonNull(analyzer, "analyzer must not be null");
         this.chunker = Objects.requireNonNull(chunker, "chunker must not be null");
+        this.embeddingProviders = embeddingProviders == null
+                ? List.of()
+                : embeddingProviders.stream().filter(Objects::nonNull).toList();
         IndexWriterConfig config = new IndexWriterConfig(analyzer);
         config.setOpenMode(IndexWriterConfig.OpenMode.CREATE_OR_APPEND);
         this.writer = new IndexWriter(directory, config);
+    }
+
+    /**
+     * @return {@code true} when at least one embedding provider is currently enabled
+     */
+    public boolean vectorSearchEnabled() {
+        return embeddingProviders.stream().anyMatch(EmbeddingProvider::enabled);
+    }
+
+    /**
+     * @return names of active embedding providers wired into this index
+     */
+    public List<String> activeEmbeddingProviders() {
+        return embeddingProviders.stream()
+                .filter(EmbeddingProvider::enabled)
+                .map(EmbeddingProvider::providerName)
+                .toList();
+    }
+
+    /**
+     * Builds the canonical text string passed to {@link EmbeddingProvider#embedDocument(String)}.
+     *
+     * @param chunk source text chunk
+     * @return chapter title plus body text when chapter title is present
+     */
+    public static String embeddingText(TextChunk chunk) {
+        if (chunk.chapterTitle() == null || chunk.chapterTitle().isBlank()) {
+            return chunk.text();
+        }
+        return chunk.chapterTitle() + "\n" + chunk.text();
     }
 
     /**
@@ -118,11 +208,15 @@ public class LuceneBookIndex implements Closeable {
         Objects.requireNonNull(bookId, "bookId must not be null");
         Objects.requireNonNull(book, "book must not be null");
         List<TextChunk> chunks = chunker.chunk(bookId, book);
+        List<Document> documents = new ArrayList<>(chunks.size());
+        for (TextChunk chunk : chunks) {
+            documents.add(toDocument(chunk));
+        }
         synchronized (lock) {
             try {
                 writer.deleteDocuments(new Term(FIELD_BOOK_ID, bookId));
-                for (TextChunk chunk : chunks) {
-                    writer.addDocument(toDocument(chunk));
+                for (Document document : documents) {
+                    writer.addDocument(document);
                 }
                 writer.commit();
             } catch (IOException e) {
@@ -149,7 +243,9 @@ public class LuceneBookIndex implements Closeable {
     }
 
     /**
-     * Runs a BM25 search over chunk text, book title and chapter title.
+     * Runs hybrid BM25 + Lucene KNN vector search (with RRF fusion) over chunk text, book title
+     * and chapter title. When no embedding vector is available for the query, falls back cleanly
+     * to pure BM25 retrieval.
      *
      * @param query          raw user query; blank queries return an empty list
      * @param optionalBookId optional scope filter
@@ -164,29 +260,59 @@ public class LuceneBookIndex implements Closeable {
             throw new IllegalArgumentException("topK must be > 0");
         }
         Optional<String> scope = optionalBookId == null ? Optional.empty() : optionalBookId;
-        Query luceneQuery = buildQuery(query, scope);
+        Query bm25Query = buildQuery(query, scope);
+        List<QueryVector> queryVectors = resolveQueryVectors(query);
 
         synchronized (lock) {
             try (DirectoryReader reader = DirectoryReader.open(writer)) {
                 IndexSearcher searcher = new IndexSearcher(reader);
-                TopDocs topDocs = searcher.search(luceneQuery, topK);
-                Highlighter highlighter = newHighlighter(luceneQuery);
+                Highlighter highlighter = newHighlighter(bm25Query);
 
-                List<SearchHit> hits = new ArrayList<>(topDocs.scoreDocs.length);
-                for (ScoreDoc scoreDoc : topDocs.scoreDocs) {
-                    Document document = searcher.storedFields().document(scoreDoc.doc);
-                    hits.add(new SearchHit(
-                            document.get(FIELD_CHUNK_ID),
-                            document.get(FIELD_BOOK_ID),
-                            document.get(FIELD_BOOK_TITLE),
-                            Integer.parseInt(document.get(FIELD_CHAPTER_INDEX)),
-                            document.get(FIELD_CHAPTER_TITLE),
-                            document.get(FIELD_LOCATOR),
-                            snippet(highlighter, document.get(FIELD_TEXT)),
-                            scoreDoc.score
-                    ));
+                if (queryVectors.isEmpty()) {
+                    TopDocs bm25Docs = searcher.search(bm25Query, topK);
+                    return materializeHits(searcher, highlighter, bm25Docs.scoreDocs, topK);
                 }
-                return List.copyOf(hits);
+
+                int candidateK = Math.max(topK * CANDIDATE_MULTIPLIER, MIN_CANDIDATE_K);
+                TopDocs bm25Docs = searcher.search(bm25Query, candidateK);
+                Query bookFilter = scope.isPresent()
+                        ? new TermQuery(new Term(FIELD_BOOK_ID, scope.get()))
+                        : null;
+
+                List<List<ScoreDoc>> knnLists = new ArrayList<>();
+                for (QueryVector qv : queryVectors) {
+                    if (!hasVectorField(reader, qv.fieldName(), qv.vector().length)) {
+                        continue;
+                    }
+                    KnnFloatVectorQuery knnQuery = bookFilter == null
+                            ? new KnnFloatVectorQuery(qv.fieldName(), qv.vector(), candidateK)
+                            : new KnnFloatVectorQuery(qv.fieldName(), qv.vector(), candidateK, bookFilter);
+                    TopDocs knnDocs = searcher.search(knnQuery, candidateK);
+                    List<ScoreDoc> accepted = filterKnnHits(
+                            knnDocs.scoreDocs,
+                            qv.minLuceneScore(),
+                            qv.relativeMargin()
+                    );
+                    if (!accepted.isEmpty()) {
+                        knnLists.add(accepted);
+                    }
+                }
+
+                if (knnLists.isEmpty()) {
+                    return materializeHits(searcher, highlighter, bm25Docs.scoreDocs, topK);
+                }
+                if (bm25Docs.scoreDocs.length == 0 && knnLists.size() == 1) {
+                    List<ScoreDoc> semanticOnly = knnLists.get(0);
+                    return materializeHits(
+                            searcher,
+                            highlighter,
+                            semanticOnly.toArray(new ScoreDoc[0]),
+                            topK
+                    );
+                }
+
+                ScoreDoc[] fused = fuseWithRrf(bm25Docs.scoreDocs, knnLists, topK);
+                return materializeHits(searcher, highlighter, fused, topK);
             } catch (IOException e) {
                 throw new RagException(RagErrorCode.INDEX_ERROR, "Failed to search Lucene index", e);
             }
@@ -317,6 +443,112 @@ public class LuceneBookIndex implements Closeable {
         }
     }
 
+    private List<QueryVector> resolveQueryVectors(String query) {
+        if (embeddingProviders.isEmpty()) {
+            return List.of();
+        }
+        List<QueryVector> vectors = new ArrayList<>();
+        for (EmbeddingProvider provider : embeddingProviders) {
+            if (!provider.enabled()) {
+                continue;
+            }
+            Optional<float[]> raw = provider.embedQuery(query);
+            if (raw.isEmpty()) {
+                continue;
+            }
+            float[] normalized = EmbeddingProvider.normalizeL2(raw.get());
+            if (normalized != null && normalized.length <= EmbeddingConfig.MAX_LUCENE_DIMENSIONS) {
+                vectors.add(new QueryVector(
+                        provider.vectorFieldName(normalized.length),
+                        normalized,
+                        provider.minLuceneScore(),
+                        provider.relativeScoreMargin()
+                ));
+            }
+        }
+        return vectors;
+    }
+
+    private static boolean hasVectorField(DirectoryReader reader, String fieldName, int expectedDims) {
+        for (LeafReaderContext leaf : reader.leaves()) {
+            FieldInfo info = leaf.reader().getFieldInfos().fieldInfo(fieldName);
+            if (info != null && info.getVectorDimension() == expectedDims) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ScoreDoc> filterKnnHits(
+            ScoreDoc[] scoreDocs,
+            float minLuceneScore,
+            float relativeMargin
+    ) {
+        if (scoreDocs.length == 0 || scoreDocs[0].score < minLuceneScore) {
+            return List.of();
+        }
+        float cutoff = Math.max(minLuceneScore, scoreDocs[0].score - Math.max(0.0f, relativeMargin));
+        List<ScoreDoc> accepted = new ArrayList<>();
+        for (ScoreDoc doc : scoreDocs) {
+            if (doc.score >= cutoff) {
+                accepted.add(doc);
+            }
+        }
+        return accepted;
+    }
+
+    private static ScoreDoc[] fuseWithRrf(
+            ScoreDoc[] bm25Docs,
+            List<List<ScoreDoc>> knnLists,
+            int topK
+    ) {
+        Map<Integer, FusedCandidate> merged = new LinkedHashMap<>();
+        for (int rank = 0; rank < bm25Docs.length; rank++) {
+            ScoreDoc sd = bm25Docs[rank];
+            merged.computeIfAbsent(sd.doc, FusedCandidate::new)
+                    .addBm25(rank, sd.score);
+        }
+        for (List<ScoreDoc> knnHits : knnLists) {
+            for (int rank = 0; rank < knnHits.size(); rank++) {
+                ScoreDoc sd = knnHits.get(rank);
+                merged.computeIfAbsent(sd.doc, FusedCandidate::new)
+                        .addKnn(rank, sd.score);
+            }
+        }
+        return merged.values().stream()
+                .sorted(Comparator.comparingDouble(FusedCandidate::rrfScore).reversed()
+                        .thenComparing(Comparator.comparingDouble(FusedCandidate::maxKnnScore).reversed())
+                        .thenComparing(Comparator.comparingDouble(FusedCandidate::maxBm25Score).reversed()))
+                .limit(topK)
+                .map(c -> new ScoreDoc(c.docId, (float) c.rrfScore))
+                .toArray(ScoreDoc[]::new);
+    }
+
+    private List<SearchHit> materializeHits(
+            IndexSearcher searcher,
+            Highlighter highlighter,
+            ScoreDoc[] scoreDocs,
+            int limit
+    ) throws IOException {
+        int count = Math.min(scoreDocs.length, limit);
+        List<SearchHit> hits = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            ScoreDoc scoreDoc = scoreDocs[i];
+            Document document = searcher.storedFields().document(scoreDoc.doc);
+            hits.add(new SearchHit(
+                    document.get(FIELD_CHUNK_ID),
+                    document.get(FIELD_BOOK_ID),
+                    document.get(FIELD_BOOK_TITLE),
+                    Integer.parseInt(document.get(FIELD_CHAPTER_INDEX)),
+                    document.get(FIELD_CHAPTER_TITLE),
+                    document.get(FIELD_LOCATOR),
+                    snippet(highlighter, document.get(FIELD_TEXT)),
+                    scoreDoc.score
+            ));
+        }
+        return List.copyOf(hits);
+    }
+
     private static int parseChunkOrder(String chunkId) {
         if (chunkId == null) {
             return 0;
@@ -341,6 +573,27 @@ public class LuceneBookIndex implements Closeable {
         document.add(new TextField(FIELD_CHAPTER_TITLE, chunk.chapterTitle(), Field.Store.YES));
         document.add(new StringField(FIELD_LOCATOR, chunk.locator(), Field.Store.YES));
         document.add(new TextField(FIELD_TEXT, chunk.text(), Field.Store.YES));
+
+        if (!embeddingProviders.isEmpty()) {
+            String embInput = embeddingText(chunk);
+            for (EmbeddingProvider provider : embeddingProviders) {
+                if (!provider.enabled()) {
+                    continue;
+                }
+                Optional<float[]> raw = provider.embedDocument(embInput);
+                if (raw.isEmpty()) {
+                    continue;
+                }
+                float[] normalized = EmbeddingProvider.normalizeL2(raw.get());
+                if (normalized != null && normalized.length <= EmbeddingConfig.MAX_LUCENE_DIMENSIONS) {
+                    document.add(new KnnFloatVectorField(
+                            provider.vectorFieldName(normalized.length),
+                            normalized,
+                            VectorSimilarityFunction.COSINE
+                    ));
+                }
+            }
+        }
         return document;
     }
 
@@ -380,6 +633,46 @@ public class LuceneBookIndex implements Closeable {
 
     private String abbreviate(String text) {
         return text.length() <= SNIPPET_MAX_CHARS ? text : text.substring(0, SNIPPET_MAX_CHARS);
+    }
+
+    private record QueryVector(String fieldName, float[] vector, float minLuceneScore, float relativeMargin) {
+    }
+
+    private static final class FusedCandidate {
+        private final int docId;
+        private double rrfScore;
+        private double maxKnnScore;
+        private double maxBm25Score;
+
+        private FusedCandidate(int docId) {
+            this.docId = docId;
+        }
+
+        private void addBm25(int rank, float rawScore) {
+            this.rrfScore += 1.0 / (RRF_K + rank + 1.0);
+            if (rawScore > this.maxBm25Score) {
+                this.maxBm25Score = rawScore;
+            }
+        }
+
+        private void addKnn(int rank, float rawScore) {
+            this.rrfScore += 1.0 / (RRF_K + rank + 1.0);
+            if (rawScore > this.maxKnnScore) {
+                this.maxKnnScore = rawScore;
+            }
+        }
+
+        private double rrfScore() {
+            return rrfScore;
+        }
+
+        private double maxKnnScore() {
+            return maxKnnScore;
+        }
+
+        private double maxBm25Score() {
+            return maxBm25Score;
+        }
     }
 
     public record IndexedChapterInfo(int chapterIndex, String chapterTitle, String locator) {

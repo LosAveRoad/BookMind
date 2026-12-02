@@ -74,7 +74,7 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 | `book-spi/` | Role 3 | **已实现并验证** | 定义不可变公开插件契约、错误码与语义化 SPI 版本校验 | `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginException`、`SpiVersion` |
 | `book-tck/` | Role 3 | **已实现并验证** | 提供可复用的抽象契约测试套件，约束所有内置与外部格式插件行为 | `AbstractBookFormatPluginContractTest` |
 | `book-server/` | Role 3 | **已实现并验证** | Spring Boot 3 主应用、外部插件隔离底座、内置 TXT 解析、多工作区书库、本机模型配置持久化与 21 个 REST/SSE 接口 | `BookMindApplication`、`PluginManager`、`TxtBookFormatPlugin`、`LibraryService`、`LlmSettingsService`、`BookController`、`WorkspaceController`、`LlmSettingsController`、`RagController` |
-| `book-rag/` | Role 2 | **已实现并验证** | 章节切片、Apache Lucene BM25 索引检索、OpenAI 兼容同步/流式伴读与严格溯源编排 | `RagService`、`ChapterChunker`、`LuceneBookIndex`、`OpenAiChatClient`、`DefaultRagService`、`RagEngineFactory` |
+| `book-rag/` | Role 2 | **已实现并验证** | 章节切片、Apache Lucene 9.12 BM25 + 原生 KNN 向量混合检索（RRF 融合，内置 Colab 预计算 `BAAI/bge-m3` 向量包与可选实时 `/v1/embeddings` 客户端）、Agentic Tool-Calling 同步/流式伴读与严格溯源编排 | `RagService`、`ChapterChunker`、`LuceneBookIndex`、`EmbeddingProvider`、`PrecomputedEmbeddingProvider`、`OpenAiEmbeddingClient`、`OpenAiChatClient`、`DefaultRagService`、`RagEngineFactory` |
 | `book-plugin-pdf/` | Role 4 | **已实现并验证** | 基于 Apache PDFBox 3 的独立 PDF 格式解析插件（文件头校验、大纲/分页提取、加密/扫描件容错） | `PdfBookFormatPlugin`、`META-INF/services/...`、独立 Shade 插件 JAR |
 | `book-e2e-tests/` | Role 4 | **已实现并验证** | 外部 JAR 黑盒端到端集成测试（验证无插件、热接入、主 JAR SHA-256 不变、禁用、坏插件隔离） | `ExternalPluginIsolationIT`、`PackagedHost`、`FaultPlugin` |
 | `frontend/` | Role 1 | **已实现并验证** | React 18 + Vite + JS 单页阅读与伴读客户端（发布期编译入 Spring Boot 静态目录） | `Bookshelf.jsx`、`Reader.jsx`、`Companion.jsx`、`Plugins.jsx`、`GrokBot.jsx`、`reactbits/*`、`ragStream.js` |
@@ -90,17 +90,18 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 - `TxtBookFormatPlugin`：作为内置基础能力，实现同一套 `BookFormatPlugin` 接口并通过 `book-tck`。支持 UTF-8 BOM / 严格 UTF-8 / GB18030 自动回退探测、二进制 NUL 字节损坏识别、`《书名》` 与 `作者：` 元信息提取、中英文章节正则切分，无标题时回退单章 `"全文"`（`chapter:1`）。
 - `LibraryService` & `LibraryStorage`：统一管理内置「默认工作区」（`bookmind.library-dir`）与用户创建的自定义工作区（`WorkspaceRecord`，支持**挂载本机目录路径直接递归扫描**及**浏览器文件夹导入托管至 `data/workspaces/<wsId>/`**）；自动跳过隐藏文件/目录（如 `.git`、`.DS_Store`），按工作区与相对路径派生稳定 `bookId` 并以 SHA-256 指纹做增量扫描；将工作区与书目原子写入 `data/library-index.json`、章节写入 `data/books/<bookId>/chapters.json`；提供防路径穿越的安全上传与删除（移除挂载型外部工作区或其书目时**绝不删除用户本机原目录文件**），在新增、变更、删除或工作区移除时同步调用 `RagService.indexBook / removeBook`。
 
-#### 3.2.3 RAG 切片、检索与 Agentic Tool-Calling 伴读编排（`book-rag/src/main/java/io/bookmind/rag/`）
+#### 3.2.3 RAG 切片、BM25 + 向量混合检索与 Agentic Tool-Calling 伴读编排（`book-rag/src/main/java/io/bookmind/rag/`）
 - `ChapterChunker`：将 `ParsedBook` 中每个非空白 `Chapter` 按 `DEFAULT_CHUNK_SIZE = 500` 字窗口与 `DEFAULT_OVERLAP = 80` 字重叠步长（`step = chunkSize - overlap`）切分为 `TextChunk`，完整保留 `bookId`、`bookTitle`、`chapterIndex`、`chapterTitle` 与 `locator`。
-- `LuceneBookIndex`：基于 Apache Lucene 9.12（`SmartChineseAnalyzer` 中文分词 + `BM25Similarity`）在 `bookmind.data-dir/lucene-index` 维护持久化索引，支持按 `bookId` 幂等增删、对用户输入执行 `QueryParser.escape` 防语法异常，对外提供 BM25 全文检索（`search`）、已索引书目与目录列举（`listIndexedBooks`）以及单章有序正文读取（`readChapter`）。
-- `OpenAiChatClient`、`DefaultRagService` & `RagEngineFactory`：基于标准 OpenAI Chat Completions 协议（`POST {baseUrl}/chat/completions`）实现 **Agentic Tool-Calling RAG**（**不提供伪离线拼接回答模式**），向大模型暴露 `list_indexed_books`、`search_books` 与 `read_chapter` 三个本地书库工具并在同步（`completeTurn`）与流式 SSE（`streamTurn`）下均原生解析 `tool_calls`：日常寒暄无需检索直接自然回复；涉及书籍知识时模型自主决定检索词（支持无命中自动换同义词或中英双语关键词二次检索，上限 4 轮），所有命中片段由 `ToolSession` 统一分配 `[1][2]` 引用编号并率先经 `citations` 事件推送前端，再流式输出带引用角标的回答；支持前端传入 `history` 多轮追问，由 `BookMindApplication` 通过 `RagEngineFactory.create(..., llmSettingsService::currentConfig)` 装配实现本机密钥热生效并在停机时自动释放 Lucene 索引锁。
+- `EmbeddingProvider`、`PrecomputedEmbeddingProvider` 与 `OpenAiEmbeddingClient`：抽象稠密向量空间（按 `spaceId + dimensions` 物理隔离 Lucene 向量字段，防止跨模型空间混算）。默认随 `book-rag` 资源内置由 Google Colab T4 GPU 离线计算的精简 `BAAI/bge-m3`（1024 维）多语种向量包（`precomputed-embeddings.json`，压缩后仅约 156 KB），令仓库 `git clone` 后零配置离线即可完成中英跨语言语义召回（如搜“寿司”精准命中纯英文 `Chapter 1 Tokyo Edomae Sushi Craft`）；若用户显式配置 `BOOKMIND_EMBEDDING_MODEL`，则自动启用 `OpenAiEmbeddingClient` 调用 OpenAI 兼容 `/v1/embeddings` 接口为新导入书籍实时向量化，网络异常时优雅降级至 BM25 绝不中断本地检索。
+- `LuceneBookIndex`：基于 Apache Lucene 9.12（`SmartChineseAnalyzer` 中文分词 + `BM25Similarity` + 原生 `KnnFloatVectorField` / `KnnFloatVectorQuery` 余弦相似度检索）在 `bookmind.data-dir/lucene-index` 维护持久化混合索引，通过 RRF（Reciprocal Rank Fusion）与相对分数边际过滤融合词法与语义两路召回；同时对外提供按 `bookId` 幂等增删、已索引书目与目录列举（`listIndexedBooks`）以及单章有序正文读取（`readChapter`）。
+- `OpenAiChatClient`、`DefaultRagService` & `RagEngineFactory`：基于标准 OpenAI Chat Completions 协议（`POST {baseUrl}/chat/completions`）实现 **Agentic Tool-Calling RAG**（**不提供伪离线拼接回答模式**），向大模型暴露 `list_indexed_books`、`search_books` 与 `read_chapter` 三个本地书库工具并在同步（`completeTurn`）与流式 SSE（`streamTurn`）下均原生解析 `tool_calls`：日常寒暄无需检索直接自然回复；涉及书籍知识时模型自主决定检索词（支持无命中自动换同义词或中英双语关键词二次检索，上限 4 轮），所有命中片段由 `ToolSession` 统一分配 `[1][2]` 引用编号并率先经 `citations` 事件推送前端，再流式输出带引用角标的回答；支持前端传入 `history` 多轮追问，由 `BookMindApplication` 通过 `RagEngineFactory.create(..., llmSettingsService::currentConfig, llmSettingsService::currentEmbeddingConfig)` 装配实现本机密钥热生效并在停机时自动释放 Lucene 索引锁。
 
 #### 3.2.4 独立 PDF 解析插件（`book-plugin-pdf/src/main/java/io/bookmind/plugin/pdf/`）
 - `PdfBookFormatPlugin`：加载文档前先读取前 8 字节校验 `%PDF-[0-9]\.[0-9]` 签名（防止 PDFBox 对损坏文件头宽容误读），再调用 Apache PDFBox 3（`Loader.loadPDF`）解析元信息与文本；有可用书签大纲（`PDDocumentOutline`）时按书签归组相邻页面并保留前置正文与物理页码 `locator`（`page:N`），无书签时按页切分并保留空白页后的准确物理页码。
 - 严格异常映射：`InvalidPasswordException` 或 `document.isEncrypted()` → `ENCRYPTED_DOCUMENT`；所有页无可选中文本（纯扫描件）→ `EMPTY_CONTENT`；非法 PDF 头或损坏流 → `CORRUPTED_FILE`；文件不存在/不可读 → `IO_ERROR`。
 
 #### 3.2.5 现代前端交互客户端（`frontend/src/`）
-- 采用 React 18 + Vite + `lucide-react` + `motion`（弹簧导航指示器与卡片入场动效）及 React Bits 风格组件（`SpotlightCard`、`GradientText`、`ShinyText`），划分 `Bookshelf.jsx`（按工作区分组与切换、浏览器一键扫描本地文件夹导入、本机目录路径挂载、聚光灯精装书脊卡片与损坏文件诊断）、`Reader.jsx`（章节目录、暖纸/素白/夜读主题与字号调节、正文精准定位高亮与 `localStorage` 进度/书签记忆）、`Companion.jsx` + `GrokBot.jsx` + `companionStorage.js`（内联模型与 API Key 持久化配置面板含 5 家常用预设、多会话历史自动持久化与新建/切换/删除、通过 `ragStream.js` 消费 Streamable HTTP SSE 流、按工作区分组筛选范围、安全渲染 Lucene `<mark>` 命中高亮并严格分栏展示模型回答与可点击原文引用卡片）以及 `Plugins.jsx`（展示内置/外部插件状态与诊断信息）。
+- 采用 React 18 + Vite + `lucide-react` + `motion`（弹簧导航指示器与卡片入场动效）及 React Bits 风格组件（`SpotlightCard`、`GradientText`、`ShinyText`），划分 `Bookshelf.jsx`（按工作区分组与切换、浏览器一键扫描本地文件夹导入、本机目录路径挂载、聚光灯精装书脊卡片与损坏文件诊断）、`Reader.jsx`（章节目录、暖纸/素白/夜读主题与字号调节、正文精准定位高亮与 `localStorage` 进度/书签记忆）、`Companion.jsx` + `MarkdownAnswer.jsx` + `GrokBot.jsx` + `companionStorage.js`（零依赖 XSS 安全 Markdown 富文本渲染含标题/列表/代码块/GFM 表格/引用块/流式光标与可点击 `[1][2]` 原文跳转角标、内联模型与 API Key 持久化配置面板含 5 家常用预设、多会话历史自动持久化与新建/切换/删除、通过 `ragStream.js` 消费 Streamable HTTP SSE 流、按工作区分组筛选范围、安全渲染 Lucene `<mark>` 命中高亮并严格分栏展示模型回答与可点击原文引用卡片）以及 `Plugins.jsx`（展示内置/外部插件状态与诊断信息）。
 
 ---
 
@@ -229,7 +230,7 @@ mvn -B -pl book-e2e-tests verify
 
 | 接口 | 方法 | 说明 | 关键响应 / 错误约定 |
 | --- | --- | --- | --- |
-| `/api/health` | `GET` | 服务健康、SPI 版本与脱敏模型名探测 | `{ status, service, spiApiVersion, llmConfigured, llmModel }`（绝不返回 `apiKey`） |
+| `/api/health` | `GET` | 服务健康、SPI 版本、混合检索模式与脱敏模型名探测 | `{ status, service, spiApiVersion, llmConfigured, llmModel, retrievalMode, embeddingProviders }`（绝不返回 `apiKey`） |
 | `/api/settings/llm` | `GET` | 获取当前生效模型配置（来源、脱敏密钥 `apiKeyMasked`、地址与模型名） | `{ configured, source, baseUrl, model, apiKeyMasked, timeoutSeconds, hasLocalOverride }`（绝不返回明文 `apiKey`） |
 | `/api/settings/llm` | `PUT` | 持久化更新本机模型地址、模型名与 API Key 至 `data/llm-settings.json` 并立即热生效 | `{ baseUrl?, apiKey?, model?, timeoutSeconds?, clearApiKey? }` → 返回更新后的脱敏视图（非法 URL 返回 `400`） |
 | `/api/settings/llm` | `DELETE` | 清除本机 `data/llm-settings.json` 覆盖配置，恢复环境变量默认值 | 返回重置后的脱敏配置视图 |
@@ -247,7 +248,7 @@ mvn -B -pl book-e2e-tests verify
 | `/api/books/{id}/chapters/{idx}` | `GET` | 获取指定章节正文用于阅读与高亮定位 | `{ index, title, locator, content }` |
 | `/api/books/{id}/cover` | `GET` | 返回书籍封面图片二进制流 | `image/png` 或 `image/jpeg`（无封面返回 `404` `COVER_NOT_FOUND`） |
 | `/api/plugins` | `GET` | 列出内置与外部插件元信息、状态、来源 JAR 及故障原因 | `[{ id, name, version, spiApiVersion, builtin, status, extensions, source, reason }]` |
-| `/api/rag/search` | `GET` | 纯本地 Lucene BM25 跨书或单书内检索 | `?q=...&bookId=...&topK=5` → `List<SearchHit>` |
+| `/api/rag/search` | `GET` | 纯本地 Lucene BM25 + KNN 向量混合检索（支持中英跨语言） | `?q=...&bookId=...&topK=5` → `List<SearchHit>` |
 | `/api/rag/ask` | `POST` | 同步 JSON 版 OpenAI 兼容 RAG 伴读 | `{ question, bookId?, topK?, history? }` → `RagAnswer` |
 | `/api/rag/ask/stream` | `POST` | **Streamable HTTP（HTTP/1.1 Chunked + SSE）流式 RAG 伴读** | 请求同 `/api/rag/ask`；响应 `Content-Type: text/event-stream`，详见下方事件协议 |
 
@@ -302,10 +303,11 @@ data: {"model":"gpt-4o-mini"}
 | `BOOKMIND_LIBRARY_DIR` | `bookmind.library-dir` | `./samples/books` | 本地电子书库目录 |
 | `BOOKMIND_DATA_DIR` | `bookmind.data-dir` | `./data` | 本地元数据与 Lucene 索引目录 |
 | `BOOKMIND_PLUGINS_DIR` | `bookmind.plugins-dir` | `./plugins` | 外部插件 JAR 目录 |
-| `BOOKMIND_PLUGIN_TIMEOUT_MS` | `bookmind.plugin-timeout-ms` | `15000`（Windows 启动脚本默认 `60000`） | 单插件单次解析超时阈值（毫秒） |
+| `BOOKMIND_PLUGIN_TIMEOUT_MS` | `bookmind.plugin-timeout-ms` | `15000`（Windows 启动脚本默认 `120000`） | 单插件单次解析超时阈值（毫秒） |
 | `BOOKMIND_LLM_BASE_URL` | `bookmind.rag.base-url` | `https://api.openai.com/v1` | OpenAI 兼容服务地址（支持 DeepSeek/Qwen/Ollama） |
 | `BOOKMIND_LLM_API_KEY` | `bookmind.rag.api-key` | 空（必填才可问答） | **敏感凭证，仅由运行环境注入，禁止写入日志与仓库** |
 | `BOOKMIND_LLM_MODEL` | `bookmind.rag.model` | `gpt-4o-mini` | 目标对话模型名称 |
+| `BOOKMIND_EMBEDDING_MODEL` | `bookmind.rag.embedding-model` | 空（默认用内置预计算向量） | 可选：实时 OpenAI 兼容 `/v1/embeddings` 模型名（如 `text-embedding-3-small`） |
 
 ---
 
@@ -316,9 +318,9 @@ data: {"model":"gpt-4o-mini"}
 | 测试类别 | 覆盖模块 | 实际测试类与验证场景 | 关键断言示例 |
 | --- | --- | --- | --- |
 | **SPI 与契约测试（TCK）** | `book-spi`、`book-tck`、`book-server`、`book-plugin-pdf` | `SpiVersionTest`、`TxtBookFormatPluginTest`、`PdfBookFormatPluginTest`（两者均继承 `AbstractBookFormatPluginContractTest`） | 断言 `1.0` 兼容 `1.2`、`2.0` 不兼容 `1.0`；断言元数据非空、章节 `index` 递增、缺失文件抛 `IO_ERROR`、损坏文件抛规范 `PluginErrorCode` |
-| **核心业务与边界测试** | `book-server`、`book-rag`、`book-plugin-pdf` | `PluginManagerTest`、`LibraryServiceTest`、`LlmSettingsServiceTest`、`RestApiIntegrationTest`、`RagStreamControllerTest`、`ChapterChunkerTest`、`LuceneBookIndexTest`、`DefaultRagServiceTest`、`PdfBoundaryTest` | 精确断言召回结果的 `bookTitle`、`locator`（如 `chapter:1`、`page:2`）与 BM25 排序；验证多工作区挂载/托管扫描、隐藏文件跳过与安全删除（不删外部源文件）；验证本机模型配置持久化、脱敏读取与重启恢复；借助 `MockOpenAiServer` 覆盖同步/SSE 顺序与 429/超时/畸形 JSON/空 Key；动态编译外部 JAR 验证子优先隔离与超时沙箱 |
+| **核心业务与边界测试** | `book-server`、`book-rag`、`book-plugin-pdf` | `PluginManagerTest`、`LibraryServiceTest`、`LlmSettingsServiceTest`、`RestApiIntegrationTest`、`RagStreamControllerTest`、`ChapterChunkerTest`、`LuceneBookIndexTest`、`HybridEmbeddingSearchTest`、`DefaultRagServiceTest`、`PdfBoundaryTest` | 精确断言召回结果的 `bookTitle`、`locator`（如 `chapter:1`、`page:2`）、BM25 排序与跨语言 KNN 向量召回（中文搜“寿司/抹茶/披萨/火锅”命中纯英文章节，英文搜“prompt injection/cache avalanche”命中中文技术笔记，及实时 `/v1/embeddings` 故障降级）；验证多工作区挂载/托管扫描与安全删除；验证本机模型配置持久化、脱敏读取与重启恢复；借助 `MockOpenAiServer` 覆盖 Agentic Tool-Calling、同步/SSE 顺序与 429/超时/畸形 JSON/空 Key；动态编译外部 JAR 验证子优先隔离与超时沙箱 |
 | **黑盒插件隔离 E2E 测试** | `book-e2e-tests` | `ExternalPluginIsolationIT`（配 `PackagedHost`、`FaultPlugin`） | 启动真实打包的宿主 JAR，断言接入/禁用外部 `pdf.jar` 前后宿主 JAR SHA-256 零变化；断言接入前搜“蓝鹭”为空、接入后命中 `page:2`“蓝鹭校验词”；断言坏插件与坏 PDF 隔离不影响健康书 |
-| **前端交互与错误态测试** | `frontend`（Vitest） | `App.test.jsx`、`Bookshelf.test.jsx`、`Reader.test.jsx`、`Companion.test.jsx`、`Plugins.test.jsx`、`api.test.js`、`ragStream.test.js`、`readerStorage.test.js`、`companionStorage.test.js`、`reactbits.test.jsx` | 断言工作区分组与文件夹批量扫描隔离、模型与 API Key 持久化保存/重置、多会话伴读历史刷新恢复、回答与引用卡片严格分栏渲染、安全 `<mark>` 命中高亮、点击引用精准定位阅读器、阅读主题/字号持久化、`localStorage` 受限降级、SSE 分块解析与 `ApiErrorResponse` 错误提示 |
+| **前端交互与错误态测试** | `frontend`（Vitest） | `App.test.jsx`、`Bookshelf.test.jsx`、`Reader.test.jsx`、`Companion.test.jsx`、`MarkdownAnswer.test.jsx`、`Plugins.test.jsx`、`api.test.js`、`ragStream.test.js`、`readerStorage.test.js`、`companionStorage.test.js`、`reactbits.test.jsx` | 断言 Markdown 富文本（标题、嵌套列表、代码块、GFM 表格、流式未闭合围栏与 XSS 注入防护）与可点击 `[N]` 引用角标、工作区分组与文件夹批量扫描隔离、模型与 API Key 持久化保存/重置、多会话伴读历史刷新恢复、安全 `<mark>` 命中高亮、点击引用精准定位阅读器、阅读主题/字号持久化、`localStorage` 受限降级、SSE 分块解析与 `ApiErrorResponse` 错误提示 |
 
 ### 7.2 故障注入自检示例（Mutation Demo）
 
@@ -344,9 +346,9 @@ data: {"model":"gpt-4o-mini"}
    - **选择理由**：Spring `@ComponentScan` 无法实现“宿主主 JAR 不重打包直接接入外部插件”，而 OSGi 学习与调试成本过高；借鉴 PF4J 的子优先类加载隔离思想自研透明可控底座，配合 `maven-shade-plugin` 打包自包含插件 JAR 与 `maven-enforcer-plugin` 编译期封禁，以最小复杂度实现了真实的编译期 + 运行期双隔离。
    - **代价**：当前不支持运行中动态热卸载（增删或禁用插件需重启服务），且不处理同一插件多个版本并存。
 
-2. **取舍二：Apache Lucene BM25 + Agentic Tool-Calling（查询改写与跨语扩展）vs 外部向量数据库 + 本地大体积 Embedding 模型**
-   - **选择理由**：课程交付要求单机开箱可运行、无复杂外部依赖且提交 ZIP 不超过 500 MB。引入外部向量库会增加部署门槛，引入百兆级本地嵌入模型会显著拖慢 CI 与打包体积。将毫秒级确定性的 Lucene BM25 检索与章节阅读封装为大模型可自主调用的工具后，既避免了“先死查原句导致打招呼报错”的 Naive RAG 缺陷，又允许模型在检索未命中时自主进行同义词/中英双语改写重试（如中文查不到时改查英文术语），同时保持单机零额外依赖。
-   - **代价**：触发多轮工具调用时会增加 1 次轻量模型规划往返；极端隐喻语义匹配仍可由后续 `v0.2+` Lucene 原生 KNN 混合检索进一步增强。
+2. **取舍二：Apache Lucene 9.12 原生 KNN 向量 + BM25 RRF 混合检索（Colab 离线预计算向量包 + 可选实时 Embedding API）vs 外部向量数据库 + 百兆级本地模型**
+   - **选择理由**：课程交付要求单机开箱可运行、无外部服务依赖且提交 ZIP 不超过 500 MB。直接复用 `lucene-core` 9.12 原生 `KnnFloatVectorField` / `KnnFloatVectorQuery`（零新增依赖），由 Google Colab T4 GPU 离线生成内置样书的精简 `BAAI/bge-m3` 1024 维向量包（压缩后仅约 156 KB），既使仓库 `git clone` 后零配置离线即可演示中文搜「寿司」命中纯英文 `sushi` 原文，又通过 `OpenAiEmbeddingClient` 保留对实时 `/v1/embeddings` 接口的开放支持；再配合 Agentic Tool-Calling 多轮工具调度，兼顾了体积精简、离线演示与真实语义检索能力。
+   - **代价**：离线未配置实时 `BOOKMIND_EMBEDDING_MODEL` 时，用户新上传的自定义书籍默认仅走 BM25 词法索引（配合 Agent 多轮中英双语关键词改写），配置 `BOOKMIND_EMBEDDING_MODEL` 后即可对所有新上传书籍启用实时向量化。
 
 3. **取舍三：伴读生成仅走 OpenAI 兼容接口（无伪离线回答）+ 测试期本地 `MockOpenAiServer`**
    - **选择理由**：明确划清“本地确定性检索（Lucene）”与“外部大语言模型生成（OpenAI 兼容 API）”的职责边界比用规则硬拼伪离线回答更诚实；未配置 Key 时通过统一错误体清晰引导，同时用 `MockOpenAiServer` 保障 CI 与无 Key 评审环境 100% 可重复验证同步与 SSE 流式全部协议与异常分支。
@@ -358,10 +360,10 @@ data: {"model":"gpt-4o-mini"}
 
 ### 8.2 已实现能力、已知限制与后续演进计划
 
-- **已实现并验证（`v0.1.0`）**：6 个 Maven 模块与 React 前端全链路打通，涵盖公开 SPI 与 TCK、外部 PDFBox 插件独立构建与黑盒隔离 E2E、Lucene BM25 中文切片检索、OpenAI 兼容同步与 Streamable HTTP SSE 伴读、跨平台独立发行包及 Ubuntu/Windows 自动启动冒烟 CI。
+- **已实现并验证（`v0.1.0`）**：6 个 Maven 模块与 React 前端全链路打通，涵盖公开 SPI 与 TCK、外部 PDFBox 插件独立构建与黑盒隔离 E2E、Lucene 9.12 BM25 + 原生 KNN 向量混合检索（内置 Colab 预计算 `BAAI/bge-m3` 向量与可选实时 `/v1/embeddings`）、Agentic Tool-Calling 与富文本 Markdown 流式伴读、多工作区与本机模型配置持久化、跨平台独立发行包及 Ubuntu/Windows 自动启动冒烟 CI。
 - **已知限制**：
   1. `book-plugin-pdf` 仅支持包含可选中文本层的标准 PDF，**不支持纯图片扫描版 PDF 的 OCR 识别**，且当前未生成 PDF 首页缩略封面；
   2. 新增、替换或禁用 `./plugins/` 目录中的插件后需重启 BookMind 生效；
   3. 当前采用单机本地文件与 Lucene 索引存储，面向个人离线书库场景，不做多租户鉴权与并发集群部署；
-  4. Windows 首次解析 PDF 时 PDFBox 需扫描系统字体建立本地字体缓存，故 `bookmind.bat` 默认将首次插件解析超时放宽至 `60000ms`。
-- **后续演进计划（`v0.2+`）**：接入 EPUB/Markdown 更多格式插件验证 SPI 长期演进；按 Issue #7 接入 JaCoCo 覆盖率聚合报告与动态徽章；在 `book-rag` 中探索 Lucene BM25 + 向量混合检索（RRF 重排）与 PDF 首页封面渲染。
+  4. Windows 首次解析 PDF 时 PDFBox 需扫描系统字体建立本地字体缓存，故 `bookmind.bat` 默认将首次插件解析超时放宽至 `120000ms`。
+- **后续演进计划（`v0.2+`）**：接入 EPUB/Markdown 更多格式插件验证 SPI 长期演进；按 Issue #7 接入 JaCoCo 覆盖率聚合报告与动态徽章；探索本地 ONNX 轻量端侧 Embedding 推理与 PDF 首页封面渲染。

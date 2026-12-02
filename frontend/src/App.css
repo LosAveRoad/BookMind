@@ -1113,7 +1113,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .starter-chip { padding: 8px 13px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 999px; color: #cfd5e0; background: rgba(255, 255, 255, .04); font-size: 12px; transition: border-color .2s, color .2s, background .2s; }
 .starter-chip:hover { border-color: rgba(255, 255, 255, .32); color: #ffffff; background: rgba(255, 255, 255, .09); }
 
-.chat-turn { max-width: 88%; padding: 13px 16px; border-radius: 15px; font-size: 13.5px; line-height: 1.9; }
+.chat-turn { min-width: 0; max-width: 88%; padding: 13px 16px; border-radius: 15px; font-size: 13.5px; line-height: 1.9; }
 .chat-turn.user { justify-self: end; color: #0b0c0e; background: #eceff5; border-bottom-right-radius: 5px; }
 .chat-turn.assistant { justify-self: start; border: 1px solid var(--g-line); border-bottom-left-radius: 5px; background: rgba(255, 255, 255, .035); }
 .chat-turn p { margin: 0; white-space: pre-wrap; }
@@ -1131,6 +1131,185 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 @keyframes caret-blink { 50% { opacity: 0; } }
 .answer-ref { margin: 0 2px; padding: 1px 5px; border: 1px solid rgba(159, 176, 198, .38); border-radius: 5px; color: #d8e3f2; background: rgba(159, 176, 198, .18); font-size: 11px; font-weight: 700; vertical-align: 1px; }
 .answer-ref:hover { background: rgba(159, 176, 198, .32); }
+
+/* ===== Assistant Markdown Typography (Dark Studio) ===== */
+.answer-markdown {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--g-ink);
+  font-size: 13.5px;
+  line-height: 1.85;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+.answer-markdown > :first-child { margin-top: 0; }
+.answer-markdown > :last-child { margin-bottom: 0; }
+.answer-markdown p { margin: 0 0 10px; white-space: normal; }
+.answer-markdown p:last-child { margin-bottom: 0; }
+.answer-markdown h1,
+.answer-markdown h2,
+.answer-markdown h3,
+.answer-markdown h4,
+.answer-markdown h5,
+.answer-markdown h6 {
+  line-height: 1.45;
+  letter-spacing: -.2px;
+}
+.answer-markdown h1 {
+  margin: 16px 0 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, .1);
+  color: #f6f8fc;
+  font-size: 17px;
+  font-weight: 700;
+}
+.answer-markdown h2 {
+  margin: 15px 0 7px;
+  color: #f2f5fb;
+  font-size: 15.5px;
+  font-weight: 680;
+}
+.answer-markdown h3 {
+  margin: 13px 0 6px;
+  color: #e6ecf5;
+  font-size: 14px;
+  font-weight: 650;
+}
+.answer-markdown h4,
+.answer-markdown h5,
+.answer-markdown h6 {
+  margin: 11px 0 5px;
+  color: #d4deed;
+  font-size: 13.5px;
+  font-weight: 650;
+}
+.answer-markdown strong { color: #ffffff; font-weight: 680; }
+.answer-markdown em { color: #d8dfeb; font-style: italic; }
+.answer-markdown del { color: var(--g-muted); text-decoration: line-through; }
+.answer-markdown a {
+  color: #a9c6eb;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(169, 198, 235, .45);
+  transition: color .15s, text-decoration-color .15s;
+}
+.answer-markdown a:hover { color: #d6e6fb; text-decoration-color: rgba(214, 230, 251, .85); }
+.answer-markdown ul,
+.answer-markdown ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+.answer-markdown li { margin: 4px 0; padding-left: 2px; }
+.answer-markdown li::marker { color: #8ea6c7; }
+.answer-markdown li > ul,
+.answer-markdown li > ol { margin: 5px 0 3px; }
+.answer-markdown li > p { margin: 0 0 6px; }
+.answer-markdown li > p:last-child { margin-bottom: 0; }
+.answer-markdown blockquote {
+  margin: 10px 0;
+  padding: 8px 13px;
+  border-left: 3px solid rgba(159, 185, 220, .62);
+  border-radius: 0 10px 10px 0;
+  color: #cfd6e3;
+  background: rgba(159, 185, 220, .06);
+}
+.answer-markdown blockquote > :first-child { margin-top: 0; }
+.answer-markdown blockquote > :last-child { margin-bottom: 0; }
+.answer-markdown hr {
+  margin: 14px 0;
+  border: 0;
+  border-top: 1px solid rgba(255, 255, 255, .11);
+}
+.answer-markdown :not(pre) > code {
+  padding: 1.5px 6px;
+  border: 1px solid rgba(159, 185, 220, .22);
+  border-radius: 6px;
+  color: #d6e4f7;
+  background: rgba(148, 168, 198, .12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.answer-markdown .md-code-block {
+  margin: 11px 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid rgba(159, 185, 220, .18);
+  border-radius: 12px;
+  background: #0f131b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .04);
+}
+.answer-markdown .md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+  background: rgba(159, 185, 220, .07);
+}
+.answer-markdown .md-code-lang {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border: 1px solid rgba(159, 185, 220, .26);
+  border-radius: 999px;
+  color: #c5d5eb;
+  background: rgba(159, 185, 220, .12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .5px;
+  text-transform: lowercase;
+}
+.answer-markdown .md-code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  color: #dde5f2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 1.65;
+  tab-size: 2;
+}
+.answer-markdown .md-code-block pre::-webkit-scrollbar { height: 5px; }
+.answer-markdown .md-code-block pre::-webkit-scrollbar-thumb { border-radius: 5px; background: rgba(255, 255, 255, .16); }
+.answer-markdown .md-code-block code {
+  font-family: inherit;
+  font-size: inherit;
+  white-space: pre;
+}
+.answer-markdown .md-table-wrap {
+  margin: 11px 0;
+  max-width: 100%;
+  overflow-x: auto;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, .02);
+}
+.answer-markdown .md-table-wrap::-webkit-scrollbar { height: 5px; }
+.answer-markdown .md-table-wrap::-webkit-scrollbar-thumb { border-radius: 5px; background: rgba(255, 255, 255, .16); }
+.answer-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.answer-markdown thead { background: rgba(159, 185, 220, .09); }
+.answer-markdown th,
+.answer-markdown td {
+  padding: 8px 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+  border-right: 1px solid rgba(255, 255, 255, .06);
+  text-align: left;
+  vertical-align: top;
+}
+.answer-markdown th:last-child,
+.answer-markdown td:last-child { border-right: 0; }
+.answer-markdown tbody tr:last-child td { border-bottom: 0; }
+.answer-markdown th { color: #edf2fa; font-weight: 650; white-space: nowrap; }
+.answer-markdown td { color: #d3dae6; }
+.answer-markdown tbody tr:nth-child(even) { background: rgba(255, 255, 255, .02); }
 
 .chat-composer, .evidence-search { display: flex; gap: 9px; padding: 14px; border-top: 1px solid var(--g-line); background: rgba(255, 255, 255, .025); }
 .evidence-search { border-top: 0; border-bottom: 1px solid var(--g-line); }
@@ -1277,7 +1456,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .book-grid { grid-template-columns: 1fr; }
   .workspace-drawer-fields { grid-template-columns: 1fr; }
   .reader-layout { grid-template-columns: 205px minmax(0, 1fr); }
-  .companion-layout { grid-template-columns: 1fr; }
+  .companion-layout { grid-template-columns: minmax(0, 1fr); }
   .llm-settings-grid { grid-template-columns: 1fr; }
   .evidence-panel { position: static; max-height: none; }
 }
@@ -1311,6 +1490,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .chat-empty { min-height: 300px; }
   .chat-log { padding: 16px; }
   .chat-turn { max-width: 100%; }
+  .answer-markdown th, .answer-markdown td { padding: 6px 8px; font-size: 12px; }
+  .answer-markdown .md-code-block pre { padding: 10px 11px; font-size: 11.5px; }
   .send-button { width: 40px; height: 40px; }
 }
 @media (max-width: 540px) {

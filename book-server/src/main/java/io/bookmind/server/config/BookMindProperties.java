@@ -73,6 +73,10 @@ public class BookMindProperties {
         private String baseUrl = "https://api.openai.com/v1";
         private String apiKey = "";
         private String model = "gpt-4o-mini";
+        private String embeddingBaseUrl = "";
+        private String embeddingApiKey = "";
+        private String embeddingModel = "";
+        private Integer embeddingDimensions;
         private int timeoutSeconds = 30;
         private int topK = 5;
 
@@ -98,6 +102,38 @@ public class BookMindProperties {
 
         public void setModel(String model) {
             this.model = model;
+        }
+
+        public String getEmbeddingBaseUrl() {
+            return embeddingBaseUrl;
+        }
+
+        public void setEmbeddingBaseUrl(String embeddingBaseUrl) {
+            this.embeddingBaseUrl = embeddingBaseUrl;
+        }
+
+        public String getEmbeddingApiKey() {
+            return embeddingApiKey;
+        }
+
+        public void setEmbeddingApiKey(String embeddingApiKey) {
+            this.embeddingApiKey = embeddingApiKey;
+        }
+
+        public String getEmbeddingModel() {
+            return embeddingModel;
+        }
+
+        public void setEmbeddingModel(String embeddingModel) {
+            this.embeddingModel = embeddingModel;
+        }
+
+        public Integer getEmbeddingDimensions() {
+            return embeddingDimensions;
+        }
+
+        public void setEmbeddingDimensions(Integer embeddingDimensions) {
+            this.embeddingDimensions = embeddingDimensions;
         }
 
         public int getTimeoutSeconds() {

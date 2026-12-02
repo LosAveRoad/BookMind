@@ -28,7 +28,8 @@ public class BookMindApplication {
             throws IOException {
         return RagEngineFactory.create(
                 Path.of(properties.getDataDir(), "lucene-index"),
-                settingsService::currentConfig
+                settingsService::currentConfig,
+                settingsService::currentEmbeddingConfig
         );
     }
 }

@@ -27,7 +27,7 @@
 ### 核心亮点
 
 - **按工作区组织的个人书架与沉浸式阅读器**：支持「扫描本地文件夹一键导入」与「挂载本机目录路径直接扫描」两种工作区接入方式，书架按工作区分组与切换（不再按 TXT/PDF 割裂分类）；内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析，配备 React Bits 聚光灯精装书架卡片，以及支持字号调节、暖纸/素白/夜读主题与书签进度记忆的在线阅读器。
-- **Agentic Tool-Calling 流式 AI 伴读**：核心基于 **Apache Lucene BM25**（中文 `SmartChineseAnalyzer`）构建毫秒级本地全文索引，并将书库能力封装为 OpenAI Function Calling 工具（`list_indexed_books`、`search_books`、`read_chapter`）交给大模型按需自主调用——日常寒暄直接对话不误报错，涉及藏书时由模型主动检索（支持多轮改写与中英双语关键词扩展）、收集 `[1][2]` 引用并通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 流式作答；支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama（网页顶部与「AI 伴读」一键配置并持久保存至 `data/llm-settings.json` 立即生效），配备 Grok Bot 伴读交互与多会话历史自动持久化，点击引用直达原文章节并高亮。
+- **BM25 + 向量混合检索 & Agentic 流式伴读（富文本 Markdown 渲染）**：核心基于 **Apache Lucene 9.12 原生 `KnnFloatVectorField` / `KnnFloatVectorQuery` + `BM25Similarity` + RRF 倒数排名融合**构建混合本地索引——随仓库附带经 Google Colab T4 GPU 预计算的轻量 `BAAI/bge-m3` 多语种向量包（`git clone` 后零配置离线即可体验中文搜「寿司」「抹茶」「披萨」「火锅」跨语言命中纯英文原文），同时支持可选配置实时 OpenAI 兼容 `/v1/embeddings` 接口（`BOOKMIND_EMBEDDING_MODEL`）；书库检索与章节阅读封装为 OpenAI Function Calling 工具（`list_indexed_books`、`search_books`、`read_chapter`）交给大模型按需调用，回答通过 **Streamable HTTP（HTTP/1.1 Chunked + SSE）** 流式渲染完整 Markdown（标题、列表、代码块、GFM 表格、引用块与可点击 `[1][2]` 原文跳转角标），支持 OpenAI / DeepSeek / 通义千问 / 智谱 / 本地 Ollama 一键配置并持久保存至 `data/llm-settings.json` 及多会话历史自动持久化。
 - **编译期 + 运行期双重物理隔离插件生态**：独立扩展模块 `book-plugin-pdf`（基于 Apache PDFBox 3）仅以 `provided` 依赖零三方依赖的 `book-spi`，由 Maven Enforcer 编译期封禁对核心模块的依赖；运行期将独立插件 JAR 放入 `./plugins/` 重启即生效——**无需修改核心源码、无需重打包宿主主 JAR（SHA-256 零变化）**，同时解锁书架 PDF 阅读与跨书 RAG 伴读。
 - **故障隔离与确定性边界**：坏文件、加密 PDF、纯扫描空文本 PDF、不兼容 SPI 版本、插件超时或未配置 LLM API Key 均被隔离为规范错误码，绝不拖垮宿主和其他书籍。
 
@@ -92,7 +92,7 @@ mvn -B verify
 - **Windows**：双击 `BookMind/bookmind.bat`；
 - **Linux / macOS**：在解压目录执行 `sh BookMind/bin/bookmind.sh`。
 
-待终端提示启动完成后，打开 `http://localhost:8080`。发行包自带 TXT、PDF 两份样书及外部 `plugins/book-plugin-pdf.jar`。如需开启 AI 伴读，可在「AI 伴读 → 配置 API Key」中直接填入接口地址、模型名与 API Key（保存于本机 `data/llm-settings.json`，立即生效无需重启，刷新与重启后均保留），或通过 `BOOKMIND_LLM_*` 环境变量配置。可使用并列目录的 `release/RELEASE.md` 核对 ZIP 的 SHA-256、最终 Commit 与版本 Tag。
+待终端提示启动完成后，打开 `http://localhost:8080`。发行包自带 4 份精选样例书（`sample-oss-guide.txt`、`sample-rag-handbook.pdf`、技术实战案例 `sample-backend-agent-notes.txt`、跨语言纯英文语义案例 `sample-semantic-cuisine-notes.txt`）及外部 `plugins/book-plugin-pdf.jar`，**clone 或解压后即可直接离线体验中文搜「寿司」命中英文 sushi 章节**。如需开启 AI 伴读，可在顶部栏或「AI 伴读 → 配置 API Key」中直接填入接口地址、模型名与 API Key（保存于本机 `data/llm-settings.json`，立即生效无需重启，刷新与重启后均保留），或通过 `BOOKMIND_LLM_*` 环境变量配置。可使用并列目录的 `release/RELEASE.md` 核对 ZIP 的 SHA-256、最终 Commit 与版本 Tag。
 
 **方式二：从源码目录直接启动（在仓库根目录执行）**
 
@@ -112,7 +112,7 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
 打开浏览器访问 `http://localhost:8080`（开发期可在 `frontend/` 执行 `npm run dev` 访问 `http://localhost:5173`，自动代理 `/api` 至 `8080`），访问 `GET http://localhost:8080/api/health` 预期返回：
 
 ```json
-{"status":"UP","service":"BookMind","spiApiVersion":"1.0","llmConfigured":false,"llmModel":"gpt-4o-mini"}
+{"status":"UP","service":"BookMind","spiApiVersion":"1.0","llmConfigured":false,"llmModel":"gpt-4o-mini","retrievalMode":"HYBRID_BM25_KNN","embeddingProviders":["precomputed:BAAI/bge-m3"]}
 ```
 
 ---
@@ -147,7 +147,7 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
   cd frontend && npm test && cd ..
   ```
 - **三类核心行为覆盖**：
-  - **正常处理**：`SpiVersionTest`、`TxtBookFormatPluginTest`（继承 `book-tck`）、`ChapterChunkerTest`、`LuceneBookIndexTest`（精确断言命中书名/章节 `locator`/BM25 排序）、`DefaultRagServiceTest`（借助本地 `MockOpenAiServer` 验证同步与 SSE 流式事件）、`LibraryServiceTest`（含多工作区挂载/托管扫描与安全删除）、`LlmSettingsServiceTest`（验证本机 API Key 持久化、脱敏与重置）、`RestApiIntegrationTest`、`RagStreamControllerTest` 及前端 10 套 Vitest 单测（57 用例，覆盖工作区导入、本机模型配置、多会话对话持久化、安全 `<mark>` 高亮、引用定位提取与阅读主题偏好）；
+  - **正常处理**：`SpiVersionTest`、`TxtBookFormatPluginTest`（继承 `book-tck`）、`ChapterChunkerTest`、`LuceneBookIndexTest`（精确断言命中书名/章节 `locator`/BM25 排序）、`HybridEmbeddingSearchTest`（验证 Google Colab 预计算 `BAAI/bge-m3` 向量包加载、中文搜「寿司/抹茶/披萨/火锅」与英文搜「prompt injection/cache avalanche」跨语言 Lucene KNN 召回及实时 `/v1/embeddings` 容错降级）、`DefaultRagServiceTest`（借助本地 `MockOpenAiServer` 验证同步与 SSE 流式事件及 Agentic Tool-Calling）、`LibraryServiceTest`（含多工作区挂载/托管扫描与安全删除）、`LlmSettingsServiceTest`（验证本机 API Key 持久化、脱敏与重置）、`RestApiIntegrationTest`、`RagStreamControllerTest` 及前端 11 套 Vitest 单测（68 用例，覆盖 Markdown 富文本与 XSS 安全渲染、工作区导入、本机模型配置、多会话对话持久化、安全 `<mark>` 高亮、引用定位提取与阅读主题偏好）；
   - **边界与失败处理**：`PdfBoundaryTest`（加密、纯图片扫描件、文件头损坏与页码定位）、`PluginManagerTest`（动态编译外部 JAR 验证 SPI `2.0` 不兼容、配置禁用、损坏 JAR、异常/超时沙箱隔离）、未配置 `BOOKMIND_LLM_API_KEY` 与上游 429/500/超时统一映射；
   - **扩展接入与隔离**：`ExternalPluginIsolationIT` 真正启动打包后的宿主 JAR，黑盒验证「无插件仅 TXT → 放入外部 `pdf.jar` 后书架与 Lucene 检索同步命中 `page:2`“蓝鹭校验词”且宿主 JAR SHA-256 不变 → 禁用插件返回 `PLUGIN_DISABLED` → 放入坏插件 JAR 与损坏 PDF 仍不影响健康书籍」。
 - **故意引入小错误演示（Mutation Demo，可现场复现）**：

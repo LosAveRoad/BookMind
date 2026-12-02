@@ -24,5 +24,10 @@ bookmind:
     # NEVER hardcode a real API key here; inject via environment variable only
     api-key: ${BOOKMIND_LLM_API_KEY:}
     model: ${BOOKMIND_LLM_MODEL:gpt-4o-mini}
+    # Optional live OpenAI-compatible /v1/embeddings endpoint (built-in samples already ship precomputed vectors)
+    embedding-base-url: ${BOOKMIND_EMBEDDING_BASE_URL:}
+    embedding-api-key: ${BOOKMIND_EMBEDDING_API_KEY:}
+    embedding-model: ${BOOKMIND_EMBEDDING_MODEL:}
+    embedding-dimensions: ${BOOKMIND_EMBEDDING_DIMENSIONS:}
     timeout-seconds: ${BOOKMIND_LLM_TIMEOUT_SECONDS:30}
     top-k: ${BOOKMIND_RAG_TOP_K:5}
