@@ -1,6 +1,6 @@
 # BookMind——系统设计文档
 
-> **文档状态说明**：本文档对应 **BookMind `v0.1.0`** 完整实现版本，所有模块结构、类/包名、公开 SPI 契约、18 个 REST 与 Streamable HTTP 接口（含多工作区管理）、测试方案及跨平台发行验证流程均已与最终代码仓库核对一致；尚未纳入本版本的扩展能力统一明确标注在「8.2 已知限制与后续演进计划」中。
+> **文档状态说明**：本文档对应 **BookMind `v0.1.0`** 完整实现版本，所有模块结构、类/包名、公开 SPI 契约、21 个 REST 与 Streamable HTTP 接口（含多工作区与本机模型配置）、测试方案及跨平台发行验证流程均已与最终代码仓库核对一致；尚未纳入本版本的扩展能力统一明确标注在「8.2 已知限制与后续演进计划」中。
 
 ---
 
@@ -73,7 +73,7 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 | --- | --- | --- | --- | --- |
 | `book-spi/` | Role 3 | **已实现并验证** | 定义不可变公开插件契约、错误码与语义化 SPI 版本校验 | `BookFormatPlugin`、`ParsedBook`、`Chapter`、`BookCover`、`PluginException`、`SpiVersion` |
 | `book-tck/` | Role 3 | **已实现并验证** | 提供可复用的抽象契约测试套件，约束所有内置与外部格式插件行为 | `AbstractBookFormatPluginContractTest` |
-| `book-server/` | Role 3 | **已实现并验证** | Spring Boot 3 主应用、外部插件隔离底座、内置 TXT 解析、多工作区书库扫描持久化与 18 个 REST/SSE 接口 | `BookMindApplication`、`PluginManager`、`TxtBookFormatPlugin`、`LibraryService`、`BookController`、`WorkspaceController`、`RagController` |
+| `book-server/` | Role 3 | **已实现并验证** | Spring Boot 3 主应用、外部插件隔离底座、内置 TXT 解析、多工作区书库、本机模型配置持久化与 21 个 REST/SSE 接口 | `BookMindApplication`、`PluginManager`、`TxtBookFormatPlugin`、`LibraryService`、`LlmSettingsService`、`BookController`、`WorkspaceController`、`LlmSettingsController`、`RagController` |
 | `book-rag/` | Role 2 | **已实现并验证** | 章节切片、Apache Lucene BM25 索引检索、OpenAI 兼容同步/流式伴读与严格溯源编排 | `RagService`、`ChapterChunker`、`LuceneBookIndex`、`OpenAiChatClient`、`DefaultRagService`、`RagEngineFactory` |
 | `book-plugin-pdf/` | Role 4 | **已实现并验证** | 基于 Apache PDFBox 3 的独立 PDF 格式解析插件（文件头校验、大纲/分页提取、加密/扫描件容错） | `PdfBookFormatPlugin`、`META-INF/services/...`、独立 Shade 插件 JAR |
 | `book-e2e-tests/` | Role 4 | **已实现并验证** | 外部 JAR 黑盒端到端集成测试（验证无插件、热接入、主 JAR SHA-256 不变、禁用、坏插件隔离） | `ExternalPluginIsolationIT`、`PackagedHost`、`FaultPlugin` |
@@ -100,7 +100,7 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 - 严格异常映射：`InvalidPasswordException` 或 `document.isEncrypted()` → `ENCRYPTED_DOCUMENT`；所有页无可选中文本（纯扫描件）→ `EMPTY_CONTENT`；非法 PDF 头或损坏流 → `CORRUPTED_FILE`；文件不存在/不可读 → `IO_ERROR`。
 
 #### 3.2.5 现代前端交互客户端（`frontend/src/`）
-- 采用 React 18 + Vite + `lucide-react` + `motion`（弹簧导航指示器与卡片入场动效）及 React Bits 风格组件（`SpotlightCard`、`GradientText`、`ShinyText`），划分 `Bookshelf.jsx`（按工作区分组与切换、浏览器一键扫描本地文件夹导入、本机目录路径挂载、聚光灯精装书脊卡片与损坏文件诊断）、`Reader.jsx`（章节目录、暖纸/素白/夜读主题与字号调节、正文精准定位高亮与 `localStorage` 进度/书签记忆）、`Companion.jsx` + `GrokBot.jsx`（通过 `ragStream.js` 消费 Streamable HTTP SSE 流，支持按工作区分组筛选范围、安全渲染 Lucene `<mark>` 命中高亮并严格分栏展示模型回答与可点击原文引用卡片）以及 `Plugins.jsx`（展示内置/外部插件状态与诊断信息）。
+- 采用 React 18 + Vite + `lucide-react` + `motion`（弹簧导航指示器与卡片入场动效）及 React Bits 风格组件（`SpotlightCard`、`GradientText`、`ShinyText`），划分 `Bookshelf.jsx`（按工作区分组与切换、浏览器一键扫描本地文件夹导入、本机目录路径挂载、聚光灯精装书脊卡片与损坏文件诊断）、`Reader.jsx`（章节目录、暖纸/素白/夜读主题与字号调节、正文精准定位高亮与 `localStorage` 进度/书签记忆）、`Companion.jsx` + `GrokBot.jsx` + `companionStorage.js`（内联模型与 API Key 持久化配置面板含 5 家常用预设、多会话历史自动持久化与新建/切换/删除、通过 `ragStream.js` 消费 Streamable HTTP SSE 流、按工作区分组筛选范围、安全渲染 Lucene `<mark>` 命中高亮并严格分栏展示模型回答与可点击原文引用卡片）以及 `Plugins.jsx`（展示内置/外部插件状态与诊断信息）。
 
 ---
 
@@ -225,11 +225,14 @@ mvn -B -pl book-e2e-tests verify
 
 ## 6. 数据与配置
 
-### 6.1 核心 REST 与 Streamable HTTP API 契约（共 18 个接口，均已实现）
+### 6.1 核心 REST 与 Streamable HTTP API 契约（共 21 个接口，均已实现）
 
 | 接口 | 方法 | 说明 | 关键响应 / 错误约定 |
 | --- | --- | --- | --- |
 | `/api/health` | `GET` | 服务健康、SPI 版本与脱敏模型名探测 | `{ status, service, spiApiVersion, llmConfigured, llmModel }`（绝不返回 `apiKey`） |
+| `/api/settings/llm` | `GET` | 获取当前生效模型配置（来源、脱敏密钥 `apiKeyMasked`、地址与模型名） | `{ configured, source, baseUrl, model, apiKeyMasked, timeoutSeconds, hasLocalOverride }`（绝不返回明文 `apiKey`） |
+| `/api/settings/llm` | `PUT` | 持久化更新本机模型地址、模型名与 API Key 至 `data/llm-settings.json` 并立即热生效 | `{ baseUrl?, apiKey?, model?, timeoutSeconds?, clearApiKey? }` → 返回更新后的脱敏视图（非法 URL 返回 `400`） |
+| `/api/settings/llm` | `DELETE` | 清除本机 `data/llm-settings.json` 覆盖配置，恢复环境变量默认值 | 返回重置后的脱敏配置视图 |
 | `/api/workspaces` | `GET` | 列出默认工作区与全部自定义工作区及书目/异常统计 | `[{ id, name, path, managed, builtin, bookCount, failureCount, lastScanAt }]` |
 | `/api/workspaces` | `POST` | 新建托管工作区或挂载本机目录路径并自动递归扫描 | `{ name?, path? }` → `201` `{ workspace, scanResult }`（无效目录返回 `400 BAD_REQUEST`） |
 | `/api/workspaces/{id}/scan` | `POST` | 仅针对指定工作区触发增量扫描与索引同步 | `{ scannedCount, indexedCount, removedCount, failures, scannedAt }` |
@@ -281,15 +284,17 @@ data: {"model":"gpt-4o-mini"}
 
 ### 6.2 本地存储布局
 
-本项目默认**不依赖外部安装型数据库**，所有运行态数据保存在 `bookmind.data-dir`（默认 `./data`）下，易于备份、清理与跨平台迁移：
+本项目默认**不依赖外部安装型数据库**，所有运行态数据保存在 `bookmind.data-dir`（默认 `./data`，已被 `.gitignore` 排除）下，易于备份、清理与跨平台迁移：
 - `./data/library-index.json`：轻量书库元数据、自定义工作区清单、文件 SHA-256 指纹与解析失败诊断记录（原子写盘防损坏）；
+- `./data/llm-settings.json`：用户通过网页「模型配置」保存的本机模型地址、模型名与 API Key（POSIX 环境自动设为 `0600` 仅属主可读写，绝不纳入版本控制，读接口仅返回脱敏摘要）；
 - `./data/workspaces/<workspaceId>/`：通过浏览器文件夹扫描导入的托管工作区文件副本（本机路径挂载型工作区直接读取原目录，不重复拷贝且移除时绝不删除原文件）；
 - `./data/books/<bookId>/`：解析后的章节快照 `chapters.json` 与可选封面缓存 `cover.bin`；
-- `./data/lucene-index/`：Apache Lucene 本地倒排与 BM25 索引文件。
+- `./data/lucene-index/`：Apache Lucene 本地倒排与 BM25 索引文件；
+- 浏览器 `localStorage`：持久化保存阅读进度/书签/主题字号（`readerStorage.js`）以及 AI 伴读多会话对话历史与引用证据（`companionStorage.js`）。
 
 ### 6.3 配置项与敏感信息保护
 
-配置统一由 `book-server/src/main/resources/application.yml` 与 `BookMindProperties` 管理。**严禁将任何真实 API Key 或 Token 提交至仓库**；敏感配置全部通过环境变量覆盖（仓库仅提供不含真实密钥的 `.env.example`）：
+配置统一由 `book-server/src/main/resources/application.yml`、`BookMindProperties` 与 `LlmSettingsService` 管理。**严禁将任何真实 API Key 或 Token 提交至仓库**；用户既可通过环境变量注入（仓库仅提供不含真实密钥的 `.env.example`），也可在运行后通过网页「AI 伴读 → 模型配置」保存至被 `.gitignore` 忽略的本机 `./data/llm-settings.json`（即时生效无需重启，重启后依然保留，所有读取接口仅返回脱敏密钥且绝不打印到日志）：
 
 | 环境变量 | 对应配置键 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -311,9 +316,9 @@ data: {"model":"gpt-4o-mini"}
 | 测试类别 | 覆盖模块 | 实际测试类与验证场景 | 关键断言示例 |
 | --- | --- | --- | --- |
 | **SPI 与契约测试（TCK）** | `book-spi`、`book-tck`、`book-server`、`book-plugin-pdf` | `SpiVersionTest`、`TxtBookFormatPluginTest`、`PdfBookFormatPluginTest`（两者均继承 `AbstractBookFormatPluginContractTest`） | 断言 `1.0` 兼容 `1.2`、`2.0` 不兼容 `1.0`；断言元数据非空、章节 `index` 递增、缺失文件抛 `IO_ERROR`、损坏文件抛规范 `PluginErrorCode` |
-| **核心业务与边界测试** | `book-server`、`book-rag`、`book-plugin-pdf` | `PluginManagerTest`、`LibraryServiceTest`、`RestApiIntegrationTest`、`RagStreamControllerTest`、`ChapterChunkerTest`、`LuceneBookIndexTest`、`DefaultRagServiceTest`、`PdfBoundaryTest` | 精确断言召回结果的 `bookTitle`、`locator`（如 `chapter:1`、`page:2`）与 BM25 排序；验证多工作区挂载/托管扫描、隐藏文件跳过与安全删除（不删外部源文件）；借助 `MockOpenAiServer` 覆盖同步/SSE 顺序与 429/超时/畸形 JSON/空 Key；动态编译外部 JAR 验证子优先隔离与超时沙箱 |
+| **核心业务与边界测试** | `book-server`、`book-rag`、`book-plugin-pdf` | `PluginManagerTest`、`LibraryServiceTest`、`LlmSettingsServiceTest`、`RestApiIntegrationTest`、`RagStreamControllerTest`、`ChapterChunkerTest`、`LuceneBookIndexTest`、`DefaultRagServiceTest`、`PdfBoundaryTest` | 精确断言召回结果的 `bookTitle`、`locator`（如 `chapter:1`、`page:2`）与 BM25 排序；验证多工作区挂载/托管扫描、隐藏文件跳过与安全删除（不删外部源文件）；验证本机模型配置持久化、脱敏读取与重启恢复；借助 `MockOpenAiServer` 覆盖同步/SSE 顺序与 429/超时/畸形 JSON/空 Key；动态编译外部 JAR 验证子优先隔离与超时沙箱 |
 | **黑盒插件隔离 E2E 测试** | `book-e2e-tests` | `ExternalPluginIsolationIT`（配 `PackagedHost`、`FaultPlugin`） | 启动真实打包的宿主 JAR，断言接入/禁用外部 `pdf.jar` 前后宿主 JAR SHA-256 零变化；断言接入前搜“蓝鹭”为空、接入后命中 `page:2`“蓝鹭校验词”；断言坏插件与坏 PDF 隔离不影响健康书 |
-| **前端交互与错误态测试** | `frontend`（Vitest） | `App.test.jsx`、`Bookshelf.test.jsx`、`Reader.test.jsx`、`Companion.test.jsx`、`Plugins.test.jsx`、`api.test.js`、`ragStream.test.js`、`readerStorage.test.js`、`reactbits.test.jsx` | 断言工作区分组与文件夹批量扫描隔离、回答与引用卡片严格分栏渲染、安全 `<mark>` 命中高亮、点击引用精准定位阅读器、阅读主题/字号持久化、`localStorage` 受限降级、SSE 分块解析与 `ApiErrorResponse` 错误提示 |
+| **前端交互与错误态测试** | `frontend`（Vitest） | `App.test.jsx`、`Bookshelf.test.jsx`、`Reader.test.jsx`、`Companion.test.jsx`、`Plugins.test.jsx`、`api.test.js`、`ragStream.test.js`、`readerStorage.test.js`、`companionStorage.test.js`、`reactbits.test.jsx` | 断言工作区分组与文件夹批量扫描隔离、模型与 API Key 持久化保存/重置、多会话伴读历史刷新恢复、回答与引用卡片严格分栏渲染、安全 `<mark>` 命中高亮、点击引用精准定位阅读器、阅读主题/字号持久化、`localStorage` 受限降级、SSE 分块解析与 `ApiErrorResponse` 错误提示 |
 
 ### 7.2 故障注入自检示例（Mutation Demo）
 

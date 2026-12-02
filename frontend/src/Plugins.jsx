@@ -75,7 +75,7 @@ function PluginCard({ plugin, index }) {
   );
 }
 
-export default function Plugins() {
+export default function Plugins({ onOpenLlmSettings }) {
   const [plugins, setPlugins] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -140,7 +140,17 @@ export default function Plugins() {
           <div>
             <span>伴读模型</span>
             <strong data-testid="model-badge">{modelLabel}</strong>
-            {!healthError && !configured && <small>未配置 BOOKMIND_LLM_API_KEY，本地检索与阅读不受影响</small>}
+            {!healthError && !configured && (
+              <small>
+                未配置 BOOKMIND_LLM_API_KEY，本地检索与阅读不受影响
+                {onOpenLlmSettings && (
+                  <>
+                    {' · '}
+                    <button type="button" className="text-button" onClick={onOpenLlmSettings}>立即配置</button>
+                  </>
+                )}
+              </small>
+            )}
             {healthError && <small>{healthError}</small>}
           </div>
         </article>

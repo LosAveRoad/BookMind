@@ -9,12 +9,15 @@ import {
   getChapters,
   getHealth,
   getLibraryStatus,
+  getLlmSettings,
   listBooks,
   listPlugins,
   listWorkspaces,
+  resetLlmSettings,
   scanLibrary,
   scanWorkspace,
   searchRag,
+  updateLlmSettings,
   uploadBook
 } from './api.js';
 
@@ -119,13 +122,22 @@ describe('library API client', () => {
     ]);
   });
 
-  it('loads the health probe and plugin registry', async () => {
-    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => [] });
+  it('loads the health probe, LLM settings and plugin registry', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({}) });
 
     await getHealth();
     await listPlugins();
+    await getLlmSettings();
+    await updateLlmSettings({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'demo', model: 'deepseek-chat' });
+    await resetLlmSettings();
 
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/health', '/api/plugins']);
+    expect(fetch.mock.calls.map(([url, options]) => [url, options?.method || 'GET'])).toEqual([
+      ['/api/health', 'GET'],
+      ['/api/plugins', 'GET'],
+      ['/api/settings/llm', 'GET'],
+      ['/api/settings/llm', 'PUT'],
+      ['/api/settings/llm', 'DELETE']
+    ]);
   });
 
   it('encodes local RAG search filters', async () => {

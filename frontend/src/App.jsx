@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { Blocks, BookOpen, Library, Sparkles } from 'lucide-react';
 import Bookshelf from './Bookshelf.jsx';
@@ -46,10 +46,11 @@ export default function App() {
   const [selectedBook, setSelectedBook] = useState(null);
   const [readerTarget, setReaderTarget] = useState(null);
   const [companionBookId, setCompanionBookId] = useState('');
+  const [openSettingsSignal, setOpenSettingsSignal] = useState(0);
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [health, setHealth] = useState({ status: 'CHECKING', spiApiVersion: '-', llmConfigured: false });
 
-  useEffect(() => {
+  const refreshHealth = useCallback(() => {
     let cancelled = false;
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
@@ -61,6 +62,13 @@ export default function App() {
       });
     return () => { cancelled = true; };
   }, []);
+
+  useEffect(() => refreshHealth(), [refreshHealth]);
+
+  function openCompanionSettings() {
+    setOpenSettingsSignal((count) => count + 1);
+    setActiveTab('companion');
+  }
 
   function openBook(book) {
     setSelectedBook(book);
@@ -153,12 +161,14 @@ export default function App() {
         <div className={activeTab === 'companion' ? 'tab-panel' : 'tab-panel tab-panel-hidden'}>
           <Companion
             onOpenCitation={openCitation}
+            onSettingsChanged={refreshHealth}
             libraryVersion={libraryVersion}
             preferredBookId={companionBookId}
+            openSettingsSignal={openSettingsSignal}
             active={activeTab === 'companion'}
           />
         </div>
-        {activeTab === 'plugins' && <Plugins />}
+        {activeTab === 'plugins' && <Plugins onOpenLlmSettings={openCompanionSettings} />}
       </main>
     </div>
   );

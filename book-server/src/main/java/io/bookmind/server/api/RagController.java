@@ -9,6 +9,7 @@ import io.bookmind.rag.model.RagAnswer;
 import io.bookmind.rag.model.RagAskRequest;
 import io.bookmind.rag.model.SearchHit;
 import io.bookmind.server.config.BookMindProperties;
+import io.bookmind.server.config.LlmSettingsService;
 import jakarta.annotation.PreDestroy;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,11 +42,17 @@ public class RagController {
 
     private final RagService ragService;
     private final BookMindProperties properties;
+    private final LlmSettingsService settingsService;
     private final ExecutorService streamExecutor;
 
-    public RagController(RagService ragService, BookMindProperties properties) {
+    public RagController(
+            RagService ragService,
+            BookMindProperties properties,
+            LlmSettingsService settingsService
+    ) {
         this.ragService = ragService;
         this.properties = properties;
+        this.settingsService = settingsService;
         AtomicInteger counter = new AtomicInteger(1);
         this.streamExecutor = Executors.newCachedThreadPool(runnable -> {
             Thread thread = new Thread(runnable, "bookmind-rag-sse-" + counter.getAndIncrement());
@@ -74,7 +81,7 @@ public class RagController {
     @PostMapping(value = "/ask/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter askStream(@RequestBody RagAskHttpRequest body) {
         RagAskRequest request = toRagAskRequest(body);
-        long timeoutMs = Math.max(properties.getRag().getTimeoutSeconds(), 10) * 1000L + 15000L;
+        long timeoutMs = Math.max(settingsService.getView().timeoutSeconds(), 10) * 1000L + 15000L;
         SseEmitter emitter = new SseEmitter(timeoutMs);
         CompletableFuture<Void> streamStarted = new CompletableFuture<>();
 

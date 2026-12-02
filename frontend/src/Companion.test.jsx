@@ -2,7 +2,15 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Companion from './Companion.jsx';
-import { ApiError, askRagStream, listBooks, searchRag } from './api.js';
+import {
+  ApiError,
+  askRagStream,
+  getLlmSettings,
+  listBooks,
+  resetLlmSettings,
+  searchRag,
+  updateLlmSettings
+} from './api.js';
 
 vi.mock('./api.js', async () => {
   const actual = await vi.importActual('./api.js');
@@ -10,7 +18,10 @@ vi.mock('./api.js', async () => {
     ApiError: actual.ApiError,
     askRagStream: vi.fn(),
     searchRag: vi.fn(),
-    listBooks: vi.fn()
+    listBooks: vi.fn(),
+    getLlmSettings: vi.fn(),
+    updateLlmSettings: vi.fn(),
+    resetLlmSettings: vi.fn()
   };
 });
 
@@ -39,10 +50,20 @@ const HIT = {
 describe('Companion', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     listBooks.mockResolvedValue([
       { id: 'book-1', title: 'RAG 检索手册', workspace: 'default', workspaceName: '默认工作区' },
       { id: 'book-2', title: '分布式讲义', workspace: 'ws-course', workspaceName: '课程工作区' }
     ]);
+    getLlmSettings.mockResolvedValue({
+      configured: false,
+      source: 'none',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKeyMasked: '',
+      timeoutSeconds: 30,
+      hasLocalOverride: false
+    });
     askRagStream.mockImplementation(async (payload, handlers) => {
       handlers?.onCitations?.([CITATION]);
       handlers?.onDelta?.('根据书中第 3 页的定义 [1]，');
@@ -75,6 +96,69 @@ describe('Companion', () => {
       expect.objectContaining({ question: '什么是 RAG？', topK: 5, history: [] }),
       expect.objectContaining({ onCitations: expect.any(Function) })
     );
+  });
+
+  it('persists conversations across remounts and supports creating/switching sessions', async () => {
+    const first = render(<Companion onOpenCitation={vi.fn()} />);
+    await ask('什么是 RAG？');
+    await screen.findByText(/检索增强生成先召回原文再生成回答。/);
+
+    // Start a second session
+    fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+    expect(screen.getByText('从一本书的疑问开始')).toBeInTheDocument();
+
+    // Unmount and remount to simulate full page refresh
+    first.unmount();
+    render(<Companion onOpenCitation={vi.fn()} />);
+
+    const sessionList = screen.getByRole('tablist', { name: '已保存对话列表' });
+    expect(within(sessionList).getByRole('tab', { name: /什么是 RAG？/ })).toBeInTheDocument();
+
+    fireEvent.click(within(sessionList).getByRole('tab', { name: /什么是 RAG？/ }));
+    expect(await screen.findByText(/检索增强生成先召回原文再生成回答。/)).toBeInTheDocument();
+    expect(screen.getByText('蓝鹭校验词用于验证引用定位是否正确。')).toBeInTheDocument();
+  });
+
+  it('saves and resets persistent API key settings via the inline settings drawer', async () => {
+    const onSettingsChanged = vi.fn();
+    updateLlmSettings.mockResolvedValue({
+      configured: true,
+      source: 'local-file',
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKeyMasked: 'demo-••••••9876',
+      timeoutSeconds: 30,
+      hasLocalOverride: true
+    });
+    resetLlmSettings.mockResolvedValue({
+      configured: false,
+      source: 'none',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKeyMasked: '',
+      timeoutSeconds: 30,
+      hasLocalOverride: false
+    });
+
+    render(<Companion onOpenCitation={vi.fn()} onSettingsChanged={onSettingsChanged} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: /配置 API Key/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }));
+    fireEvent.change(screen.getByLabelText('API Key'), { target: { value: 'demo-key-value-9876' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存并立即生效' }));
+
+    await waitFor(() => expect(updateLlmSettings).toHaveBeenCalledWith({
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: 'deepseek-chat',
+      apiKey: 'demo-key-value-9876'
+    }));
+    expect(await screen.findByText(/当前已存：demo-••••••9876/)).toBeInTheDocument();
+    expect(screen.getByLabelText('API Key')).toHaveValue('');
+    expect(onSettingsChanged).toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '清除本地配置' }));
+    await waitFor(() => expect(resetLlmSettings).toHaveBeenCalledOnce());
+    expect(await screen.findByText(/恢复为环境变量默认设置/)).toBeInTheDocument();
   });
 
   it('jumps to the reader from an inline [1] marker or an evidence card and supports clearing chat', async () => {
