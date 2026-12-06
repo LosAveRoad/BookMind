@@ -58,6 +58,17 @@ class DefaultRagServiceTest {
     }
 
     @Test
+    void systemPromptGroundsAnswersInShelfCatalogAndForbidsExternalSameNameWorks() {
+        service.ask(question());
+
+        String firstRequest = server.allRequestBodies().get(0);
+        assertThat(firstRequest).contains("当前书架书目");
+        assertThat(firstRequest).contains("开源软件生态与开发技术");
+        assertThat(firstRequest).contains("禁止使用你在训练数据中记住的任何作品");
+        assertThat(firstRequest).contains("书名消歧");
+    }
+
+    @Test
     void askUsesToolCallingToRetrieveCitationsAndGenerateGroundedAnswer() {
         RagAnswer answer = service.ask(question());
 
