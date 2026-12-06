@@ -26,6 +26,8 @@ final class MockOpenAiServer implements AutoCloseable {
         DIRECT_CHAT,
         CROSS_LINGUAL_RETRY,
         TOOL_THEN_STREAM,
+        TOOL_WITH_PREAMBLE_THEN_STREAM,
+        TOOL_FOREVER_THEN_ANSWER,
         STREAM_DIRECT,
         RATE_LIMIT,
         SERVER_ERROR,
@@ -39,6 +41,8 @@ final class MockOpenAiServer implements AutoCloseable {
     static final String SUSHI_ANSWER = "书中提到 sushi 是经典料理 [1]。";
     static final String DELTA_ONE = "根据书中第一章的定义 [1]，";
     static final String DELTA_TWO = "插件隔离通过独立类加载器实现。";
+    static final String PREAMBLE = "我需要先检索一下原文。";
+    static final String FINAL_GROUNDED_ANSWER = "根据已检索到的原文证据，插件隔离通过独立类加载器实现 [1]。";
 
     private final HttpServer server;
     private final ExecutorService executor;
@@ -87,6 +91,8 @@ final class MockOpenAiServer implements AutoCloseable {
             case DIRECT_CHAT -> respond(exchange, 200, syncMessage(GREETING));
             case STREAM_DIRECT -> streamDirect(exchange);
             case TOOL_THEN_STREAM -> handleToolThenStream(exchange, body);
+            case TOOL_WITH_PREAMBLE_THEN_STREAM -> handleToolWithPreambleThenStream(exchange, body);
+            case TOOL_FOREVER_THEN_ANSWER -> handleToolForeverThenAnswer(exchange);
             case CROSS_LINGUAL_RETRY -> handleCrossLingualRetry(exchange, body);
             default -> handleToolThenAnswer(exchange, body);
         }
@@ -131,6 +137,51 @@ final class MockOpenAiServer implements AutoCloseable {
                 write(output, "data: [DONE]\n\n");
             }
         }
+    }
+
+    private void handleToolWithPreambleThenStream(HttpExchange exchange, String body) throws IOException {
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream;charset=UTF-8");
+        exchange.sendResponseHeaders(200, 0);
+        try (OutputStream output = exchange.getResponseBody()) {
+            if (!body.contains("\"role\":\"tool\"")) {
+                write(output, deltaLine(PREAMBLE));
+                writeToolCall(output);
+            } else {
+                writeFinalDeltas(output);
+            }
+        }
+    }
+
+    private void handleToolForeverThenAnswer(HttpExchange exchange) throws IOException {
+        exchange.getResponseHeaders().add("Content-Type", "text/event-stream;charset=UTF-8");
+        exchange.sendResponseHeaders(200, 0);
+        try (OutputStream output = exchange.getResponseBody()) {
+            if (requestBodies.size() <= 6) {
+                writeToolCall(output);
+            } else {
+                write(output, deltaLine(FINAL_GROUNDED_ANSWER));
+                write(output, "data: [DONE]\n\n");
+            }
+        }
+    }
+
+    private void writeToolCall(OutputStream output) throws IOException {
+        write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"role\":\"assistant\","
+                + "\"content\":null,\"tool_calls\":[{\"index\":0,\"id\":\"call_s1\",\"type\":\"function\","
+                + "\"function\":{\"name\":\"search_books\",\"arguments\":\"{\\\"query\\\":\"}}]}}]}\n\n");
+        write(output, "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{"
+                + "\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"插件隔离\\\"}\"}}]}}]}\n\n");
+        write(output, "data: [DONE]\n\n");
+    }
+
+    private void writeFinalDeltas(OutputStream output) throws IOException {
+        write(output, deltaLine(DELTA_ONE));
+        write(output, deltaLine(DELTA_TWO));
+        write(output, "data: [DONE]\n\n");
+    }
+
+    private String deltaLine(String text) {
+        return "data: {\"model\":\"" + MODEL + "\",\"choices\":[{\"delta\":{\"content\":\"" + text + "\"}}]}\n\n";
     }
 
     private void streamDirect(HttpExchange exchange) throws IOException {

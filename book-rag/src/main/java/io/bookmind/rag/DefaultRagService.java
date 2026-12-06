@@ -41,8 +41,11 @@ public class DefaultRagService implements RagService, Closeable {
     private static final String TOOL_SEARCH_BOOKS = "search_books";
     private static final String TOOL_READ_CHAPTER = "read_chapter";
 
-    private static final int MAX_TOOL_ROUNDS = 4;
+    private static final int MAX_TOOL_ROUNDS = 6;
     private static final int MAX_TOOL_TOP_K = 10;
+    private static final String FINAL_ANSWER_INSTRUCTION =
+            "已达到工具调用轮数上限。请立即基于上文已获取的原文证据直接回答用户问题，不要再请求检索或阅读工具；"
+                    + "若证据确实不足，请明确说明缺少哪部分信息，禁止只回复“需要进一步检索”。";
     private static final int EXCERPT_MAX_CHARS = 220;
     private static final int READ_CHAPTER_MAX_CHARS = 2400;
 
@@ -106,6 +109,7 @@ public class DefaultRagService implements RagService, Closeable {
             }
         }
 
+        messages.add(AgentMessage.system(FINAL_ANSWER_INSTRUCTION));
         TurnResult finalTurn = client.completeTurn(messages, List.of());
         return new RagAnswer(request.question(), finalTurn.content(), finalTurn.model(), session.citations());
     }
@@ -118,28 +122,21 @@ public class DefaultRagService implements RagService, Closeable {
 
         List<AgentMessage> messages = new ArrayList<>(initialMessages(request));
         ToolSession session = new ToolSession(request);
-        boolean[] citationsEmitted = {false};
-        int lastEmittedCitationCount = 0;
+        int[] emittedCitationCount = {0};
         String lastModel = client.model();
 
         try {
-            for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-                List<ObjectNode> roundTools = round < MAX_TOOL_ROUNDS ? toolDefinitions : List.of();
-                TurnResult turn = client.streamTurn(messages, roundTools, delta -> {
-                    if (!citationsEmitted[0]) {
-                        listener.onCitations(session.citations());
-                        citationsEmitted[0] = true;
-                    }
-                    listener.onDelta(delta);
-                });
+            for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+                // Tool-calling rounds are buffered: their narration ("I need to search ...") must not
+                // leak into the user-visible answer, only the final grounded answer is replayed.
+                List<String> buffered = new ArrayList<>();
+                TurnResult turn = client.streamTurn(messages, toolDefinitions, buffered::add);
                 if (!turn.model().isBlank()) {
                     lastModel = turn.model();
                 }
                 if (!turn.hasToolCalls()) {
-                    if (!citationsEmitted[0]) {
-                        listener.onCitations(session.citations());
-                        citationsEmitted[0] = true;
-                    }
+                    emitPendingCitations(session, listener, emittedCitationCount);
+                    replay(listener, buffered);
                     listener.onComplete(lastModel);
                     return;
                 }
@@ -148,16 +145,34 @@ public class DefaultRagService implements RagService, Closeable {
                 for (ToolCall call : turn.toolCalls()) {
                     messages.add(AgentMessage.toolResult(call.id(), session.execute(call)));
                 }
-                List<Citation> currentCitations = session.citations();
-                if (currentCitations.size() > lastEmittedCitationCount) {
-                    listener.onCitations(currentCitations);
-                    citationsEmitted[0] = true;
-                    lastEmittedCitationCount = currentCitations.size();
-                }
+                emitPendingCitations(session, listener, emittedCitationCount);
             }
+
+            messages.add(AgentMessage.system(FINAL_ANSWER_INSTRUCTION));
+            List<String> buffered = new ArrayList<>();
+            TurnResult finalTurn = client.streamTurn(messages, List.of(), buffered::add);
+            if (!finalTurn.model().isBlank()) {
+                lastModel = finalTurn.model();
+            }
+            emitPendingCitations(session, listener, emittedCitationCount);
+            replay(listener, buffered);
             listener.onComplete(lastModel);
         } catch (RagException e) {
             listener.onError(e);
+        }
+    }
+
+    private void emitPendingCitations(ToolSession session, RagStreamListener listener, int[] emittedCount) {
+        List<Citation> current = session.citations();
+        if (current.size() > emittedCount[0]) {
+            listener.onCitations(current);
+            emittedCount[0] = current.size();
+        }
+    }
+
+    private void replay(RagStreamListener listener, List<String> deltas) {
+        for (String delta : deltas) {
+            listener.onDelta(delta);
         }
     }
 
@@ -195,6 +210,9 @@ public class DefaultRagService implements RagService, Closeable {
         builder.append("3. 引用工具返回的原文片段时，必须严格使用工具输出中标注的 [序号] 角标（如 [1]、[2]），禁止编造未检索到的页码、书名或原文。\n");
         builder.append("4. 若检索后书库中确实没有相关内容，请诚实告知用户“当前书库未检索到相关原文”，可简短补充常识并明确说明非书库原文。\n");
         builder.append("5. 使用与用户提问相同的语言，回答清晰简洁。\n");
+        builder.append("6. 当用户在纠正检索范围、追问上一轮回答、或质疑你是否读过某本书（例如“我说的是我上传的《X》”）时，"
+                + "这仍属于书籍内容请求：必须先调用 search_books（可把书名一并作为检索词）重新检索，再基于原文回答；"
+                + "禁止以“我无法直接访问您上传的书籍内容”为由拒绝。\n");
 
         if (request.bookId().isPresent()) {
             builder.append("\n【当前限定书籍】用户已在界面限定 bookId=\"")

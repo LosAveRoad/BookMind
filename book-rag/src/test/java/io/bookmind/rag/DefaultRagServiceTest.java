@@ -187,15 +187,42 @@ class DefaultRagServiceTest {
     }
 
     @Test
-    void askStreamDirectGreetingEmitsEmptyCitationsAndStreamsAnswer() {
+    void askStreamDirectGreetingStreamsAnswerWithoutEmittingEmptyCitations() {
         server.mode(MockOpenAiServer.Mode.STREAM_DIRECT);
         RecordingListener listener = new RecordingListener();
 
         service.askStream(RagAskRequest.simple("你好", Optional.empty(), 5), listener);
 
-        assertThat(listener.events).containsExactly("citations:0", "delta", "done");
+        assertThat(listener.events).containsExactly("delta", "done");
         assertThat(listener.text.toString()).isEqualTo(MockOpenAiServer.GREETING);
         assertThat(listener.error).isNull();
+    }
+
+    @Test
+    void askStreamSuppressesInterimToolNarrationAndOnlyStreamsFinalAnswer() {
+        server.mode(MockOpenAiServer.Mode.TOOL_WITH_PREAMBLE_THEN_STREAM);
+        RecordingListener listener = new RecordingListener();
+
+        service.askStream(question(), listener);
+
+        assertThat(listener.events).containsExactly("citations:1", "delta", "delta", "done");
+        assertThat(listener.text.toString()).isEqualTo(MockOpenAiServer.DELTA_ONE + MockOpenAiServer.DELTA_TWO);
+        assertThat(listener.text.toString()).doesNotContain(MockOpenAiServer.PREAMBLE);
+    }
+
+    @Test
+    void askStreamAnswersFromGatheredEvidenceAfterToolRoundLimit() {
+        server.mode(MockOpenAiServer.Mode.TOOL_FOREVER_THEN_ANSWER);
+        RecordingListener listener = new RecordingListener();
+
+        service.askStream(question(), listener);
+
+        assertThat(listener.error).isNull();
+        assertThat(listener.text.toString()).isEqualTo(MockOpenAiServer.FINAL_GROUNDED_ANSWER);
+        assertThat(listener.events).contains("citations:1");
+        assertThat(listener.events.get(listener.events.size() - 1)).isEqualTo("done");
+        assertThat(server.allRequestBodies()).hasSize(7);
+        assertThat(server.lastRequestBody()).contains("已达到工具调用轮数上限");
     }
 
     @Test
