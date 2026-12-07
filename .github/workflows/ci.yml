@@ -7,6 +7,9 @@ on:
     branches: [ main ]
     tags: [ 'v*' ]
 
+permissions:
+  contents: read
+
 jobs:
   frontend:
     name: Frontend Build & Test (React + Vite)
@@ -64,12 +67,22 @@ jobs:
       - name: Run Maven verify (compile, unit tests, Checkstyle, Enforcer, Shade plugin JAR)
         run: mvn -B verify
 
-      - name: Verify independent PDF plugin build command (without building book-server/book-rag)
-        run: mvn -B -pl book-plugin-pdf -am package
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+
+      - name: Collect JaCoCo reports and calculate overall line coverage
+        run: python .github/coverage/collect.py "${{ runner.temp }}/jacoco-coverage"
+
+      - name: Upload JaCoCo coverage reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-coverage
+          path: ${{ runner.temp }}/jacoco-coverage
+          if-no-files-found: error
+
+      - name: Verify independent PDF plugin build command (without building book-server/book-rag)
+        run: mvn -B -pl book-plugin-pdf -am package
 
       - name: Package standalone release and record SHA-256
         run: python .github/release/package.py "${{ runner.temp }}/bookmind-release"
@@ -102,3 +115,48 @@ jobs:
           path: release
       - name: Verify checksum and launch from a fresh extraction
         run: python .github/release/smoke.py release/BookMind.zip
+
+  coverage-badge:
+    name: Publish README coverage badge
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: backend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: coverage-badge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jacoco-coverage
+          path: ${{ runner.temp }}/jacoco-coverage
+      - name: Publish coverage.json to badges
+        shell: bash
+        run: |
+          main_head=$(git ls-remote --refs origin refs/heads/main | cut -f1)
+          if [[ "$main_head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping badge update for an older main commit."
+            exit 0
+          fi
+
+          badge_ref=refs/heads/badges
+          badge_head=$(git ls-remote --refs origin "$badge_ref")
+          if [[ -n "$badge_head" ]]; then
+            git fetch --no-tags origin "$badge_ref"
+            git switch --detach FETCH_HEAD
+          else
+            git switch --orphan badges
+          fi
+
+          cp "$RUNNER_TEMP/jacoco-coverage/coverage.json" coverage.json
+          git add -- coverage.json
+          if git diff --cached --quiet; then
+            echo "Coverage badge is already up to date."
+            exit 0
+          fi
+
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "ci: update coverage badge for ${GITHUB_SHA:0:7}"
+          git push origin "HEAD:$badge_ref"
