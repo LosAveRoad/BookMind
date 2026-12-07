@@ -1,8 +1,8 @@
 import argparse
-import csv
 import json
 import shutil
 from pathlib import Path
+from xml.etree import ElementTree
 
 
 MODULES = ("book-spi", "book-rag", "book-server", "book-plugin-pdf")
@@ -14,11 +14,13 @@ def collect_reports(output: Path) -> None:
     total = 0
     for module in MODULES:
         report = ROOT / module / "target" / "site" / "jacoco"
-        with (report / "jacoco.csv").open(encoding="utf-8", newline="") as source:
-            for row in csv.DictReader(source):
-                line_covered = int(row["LINE_COVERED"])
-                covered += line_covered
-                total += line_covered + int(row["LINE_MISSED"])
+        # The module counter counts each source line once, including lines shared by nested classes.
+        lines = ElementTree.parse(report / "jacoco.xml").find("./counter[@type='LINE']")
+        if lines is None:
+            raise ValueError(f"JaCoCo report for {module} has no line counter")
+        line_covered = int(lines.attrib["covered"])
+        covered += line_covered
+        total += line_covered + int(lines.attrib["missed"])
         shutil.copytree(report, output / module, dirs_exist_ok=True)
 
     if total == 0:
