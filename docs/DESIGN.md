@@ -24,7 +24,7 @@ BookMind 是一款面向**普通读者、大学生与科研学习者**的本地�
 
 | 维度 | 本期实现范围 | 本期明确不做（Out of Scope） |
 | --- | --- | --- |
-| **核心基础能力** | 多工作区管理（内置默认书库 + 挂载本机目录路径递归扫描 + 浏览器选择文件夹批量导入）、安全上传/删除与轻量本地持久化；内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析器（`TxtBookFormatPlugin`）；按工作区分组的书架与多主题在线阅读器；基于 Apache Lucene BM25 的本地全文检索与精确溯源；基于 OpenAI 兼容接口（环境变量注入 Key）的同步与 Streamable HTTP SSE 跨书伴读问答与原文跳转高亮 | 多用户注册/登录与 RBAC 权限体系；重型外部数据库（MySQL/PostgreSQL）；重型向量数据库（Milvus/Qdrant）与百兆级本地 Embedding 模型；伪离线生成/离线拼接回答模式 |
+| **核心基础能力** | 多工作区管理（内置默认书库 + 挂载本机目录路径递归扫描 + 浏览器选择文件夹批量导入）、安全上传/删除与轻量本地持久化；内置 TXT 编码容错（UTF-8 BOM / GB18030）与智能分章解析器（`TxtBookFormatPlugin`）；按工作区分组的书架与多主题在线阅读器；基于 Apache Lucene 9.12 BM25 + 原生 KNN 向量混合检索与精确溯源；基于 OpenAI 兼容接口（网页本机持久化或环境变量注入 Key）的同步与 Streamable HTTP SSE 跨书伴读问答与原文跳转高亮 | 多用户注册/登录与 RBAC 权限体系；重型外部数据库（MySQL/PostgreSQL）；重型向量数据库（Milvus/Qdrant）与百兆级本地 Embedding 模型；伪离线生成/离线拼接回答模式 |
 | **扩展能力** | 统一 `BookFormatPlugin` 公开 SPI（版本 `1.0`）、基于子优先 `PluginClassLoader + ServiceLoader + PluginExecutionSandbox` 的外部 `./plugins/*.jar` 隔离加载底座，以及 **1 个独立扩展模块** `book-plugin-pdf`（基于 Apache PDFBox 3 解析可选中文本型 PDF） | 插件市场/商店；运行时不停机热卸载（允许放入/移除插件 JAR 后重启生效）；多种扩展机制并存；扫描版图片 PDF 的 OCR 识别与 PDF 封面渲染 |
 | **交互与交付** | React 18 + Vite + JS 单页应用（发布期编译打入 Spring Boot 静态资源）；单包 `BookMind.zip`（含 `bin/bookmind.sh` 与 `bookmind.bat`）一键本地运行；Checkstyle + Maven Enforcer + Vitest + GitHub Actions 跨平台 CI | 云端集群部署、Kubernetes、Docker 强依赖、复杂移动端原生 App |
 
@@ -84,7 +84,7 @@ BookMind 采用 **Maven 多模块 + 前后端一体发布** 架构。整个工�
 #### 3.2.1 插件运行时底座（`book-server/src/main/java/io/bookmind/server/plugin/`）
 - `PluginClassLoader`：继承 `URLClassLoader`，对 JDK、`io.bookmind.spi.*`、`org.slf4j.*` 采用父优先委派（父加载器显式指定 `BookFormatPlugin.class.getClassLoader()`），对插件私有依赖（如 PDFBox）采用子优先加载，并重写 `getResources` 使 `META-INF/services/io.bookmind.spi.BookFormatPlugin` 仅扫描当前插件 JAR，彻底防止父路径泄漏。
 - `PluginManager`：统一管理内置与外部 `./plugins/*.jar` 插件，维护 `PluginDescriptor` 与 `PluginStatus`（`ACTIVE` / `DISABLED` / `INCOMPATIBLE` / `FAILED`）；启动前先用 `ZipFile` 预检损坏 JAR，再校验 `SpiVersion` 兼容性与 `bookmind.disabled-plugins` 禁用列表，在停机 `@PreDestroy` 时安全关闭所有外部类加载器释放文件句柄。
-- `PluginExecutionSandbox`：所有对 `plugin.parse(path)` 的调用均经由独立守护线程池执行并限时（默认 `15000ms`，Windows 发行脚本为首次 PDFBox 字体缓存预置 `60000ms`），自动切换与还原线程上下文类加载器（TCCL），捕获 `PluginException` 原样透出，并将未预期 `RuntimeException`、`LinkageError` 或返回 `null` 统一收口为 `PluginException(PLUGIN_EXECUTION_FAILED, ...)`。
+- `PluginExecutionSandbox`：所有对 `plugin.parse(path)` 的调用均经由独立守护线程池执行并限时（默认 `15000ms`，Windows 发行脚本为首次 PDFBox 字体缓存预置 `120000ms`），自动切换与还原线程上下文类加载器（TCCL），捕获 `PluginException` 原样透出，并将未预期 `RuntimeException`、`LinkageError` 或返回 `null` 统一收口为 `PluginException(PLUGIN_EXECUTION_FAILED, ...)`。
 
 #### 3.2.2 书库、工作区管理与内置 TXT 解析（`book-server/.../library/` & `parser/txt/`）
 - `TxtBookFormatPlugin`：作为内置基础能力，实现同一套 `BookFormatPlugin` 接口并通过 `book-tck`。支持 UTF-8 BOM / 严格 UTF-8 / GB18030 自动回退探测、二进制 NUL 字节损坏识别、`《书名》` 与 `作者：` 元信息提取、中英文章节正则切分，无标题时回退单章 `"全文"`（`chapter:1`）。
@@ -220,7 +220,7 @@ mvn -B -pl book-e2e-tests verify
 
 - **失败分支 A（版本不兼容或插件被禁用）**：若插件声明 `spiApiVersion = "2.0"` 或其 ID 位于 `bookmind.disabled-plugins` 列表中，`PluginManager` 在启动阶段即拒绝激活该插件，并在 `/api/plugins` 中以 `INCOMPATIBLE` / `DISABLED` 状态暴露具体原因；宿主仍正常启动，内置 TXT 能力不受任何影响。
 - **失败分支 B（损坏/加密 PDF 或插件运行时异常/超时）**：若书库中混入截断/篡改头的 PDF、加密 PDF 或抛出未受控异常的坏插件，`PluginExecutionSandbox` 捕获异常或触发超时中断，仅将该单本文件记录至 `LibraryStatus.failures` 并输出 `CORRUPTED_FILE` / `ENCRYPTED_DOCUMENT` / `PLUGIN_EXECUTION_FAILED`，其余正常书籍继续完成入库和检索。
-- **失败分支 C（未配置 OpenAI Key 或上游模型错误/超时）**：BookMind 不提供伪离线生成回答。当环境变量 `BOOKMIND_LLM_API_KEY` 为空或未命中任何证据时，`/api/rag/ask` 与 `/api/rag/ask/stream` 在建流前即由 `GlobalExceptionHandler` 返回 `503`/`404` 标准 JSON 错误（`LLM_NOT_CONFIGURED` / `NO_EVIDENCE_FOUND`）；若流式传输中途上游超时或异常，则下发 `event: error` 并关闭流。与此同时，**本地 `/api/rag/search` 跨书全文检索、书架浏览和在线章节阅读保持 100% 可用**。
+- **失败分支 C（未配置 OpenAI Key 或上游模型错误/超时）**：BookMind 不提供伪离线生成回答。当页面本机配置与环境变量 `BOOKMIND_LLM_API_KEY` 均未提供有效密钥或未命中任何证据时，`/api/rag/ask` 与 `/api/rag/ask/stream` 在建流前即由 `GlobalExceptionHandler` 返回 `503`/`404` 标准 JSON 错误（`LLM_NOT_CONFIGURED` / `NO_EVIDENCE_FOUND`）；若流式传输中途上游超时或异常，则下发 `event: error` 并关闭流。与此同时，**本地 `/api/rag/search` 跨书混合检索、书架浏览和在线章节阅读保持 100% 可用**。
 
 ---
 
@@ -290,7 +290,7 @@ data: {"model":"gpt-4o-mini"}
 - `./data/llm-settings.json`：用户通过网页「模型配置」保存的本机模型地址、模型名与 API Key（POSIX 环境自动设为 `0600` 仅属主可读写，绝不纳入版本控制，读接口仅返回脱敏摘要）；
 - `./data/workspaces/<workspaceId>/`：通过浏览器文件夹扫描导入的托管工作区文件副本（本机路径挂载型工作区直接读取原目录，不重复拷贝且移除时绝不删除原文件）；
 - `./data/books/<bookId>/`：解析后的章节快照 `chapters.json` 与可选封面缓存 `cover.bin`；
-- `./data/lucene-index/`：Apache Lucene 本地倒排与 BM25 索引文件；
+- `./data/lucene-index/`：Apache Lucene 本地倒排、BM25 与原生 KNN 向量混合索引文件；
 - 浏览器 `localStorage`：持久化保存阅读进度/书签/主题字号（`readerStorage.js`）以及 AI 伴读多会话对话历史与引用证据（`companionStorage.js`）。
 
 ### 6.3 配置项与敏感信息保护
@@ -326,7 +326,7 @@ data: {"model":"gpt-4o-mini"}
 
 为验证测试用例具备真实排错能力，项目提供可秒级复现的精确故障注入点：
 - **故意引入的小错误**：在 `book-rag/src/main/java/io/bookmind/rag/ChapterChunker.java` 第 90 行临时将 `int step = chunkSize - overlap;` 改为 `int step = chunkSize;`；
-- **验证与恢复**：执行 `mvn -B -pl book-rag -Dtest=ChapterChunkerTest test`，`ChapterChunkerTest.longChapterIsSplitIntoOverlappingWindows` 立刻报错失败（断言 3 个重叠切片数量与 80 字重叠内容不匹配）；恢复该行后再次运行，测试全部变绿。
+- **验证与恢复**：执行 `mvn -B -pl book-rag -am -Dtest=ChapterChunkerTest -Dsurefire.failIfNoSpecifiedTests=false test`，`ChapterChunkerTest.longChapterIsSplitIntoOverlappingWindows` 立刻报错失败（`Expected size: 360 but was: 200`）；恢复该行后再次运行，测试全部变绿。
 
 ### 7.3 静态检查与持续集成（CI）
 
@@ -352,7 +352,7 @@ data: {"model":"gpt-4o-mini"}
 
 3. **取舍三：伴读生成仅走 OpenAI 兼容接口（无伪离线回答）+ 测试期本地 `MockOpenAiServer`**
    - **选择理由**：明确划清“本地确定性检索（Lucene）”与“外部大语言模型生成（OpenAI 兼容 API）”的职责边界比用规则硬拼伪离线回答更诚实；未配置 Key 时通过统一错误体清晰引导，同时用 `MockOpenAiServer` 保障 CI 与无 Key 评审环境 100% 可重复验证同步与 SSE 流式全部协议与异常分支。
-   - **代价**：用户若需体验完整自然语言伴读总结，需在环境变量中配置任一 OpenAI 兼容服务（含本地免费 Ollama）。
+   - **代价**：用户若需体验完整自然语言伴读总结，需在网页「配置 API Key」面板或环境变量中配置任一 OpenAI 兼容服务（含本地免费 Ollama）。
 
 4. **取舍四：前端开发期独立 Vite 热更新、发布期静态打包进 Spring Boot**
    - **选择理由**：既保证前端开发的极速热更新与组件生态体验，又让最终发行包 `BookMind.zip` 只需安装 Java 21 即可一键运行完整前后端服务，彻底消除评审与最终用户安装 Node.js 的门槛。
