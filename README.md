@@ -7,6 +7,7 @@
 **本地私人电子书库与 AI 伴读服务 · 可扩展 Java 插件化开源工程**
 
 [![CI](https://github.com/LosAveRoad/BookMind/actions/workflows/ci.yml/badge.svg)](https://github.com/LosAveRoad/BookMind/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/LosAveRoad/BookMind/badges/coverage.json&style=flat-square)](https://github.com/LosAveRoad/BookMind/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-21%20LTS-ED8B00?style=flat-square&logo=openjdk&logoColor=white)](https://openjdk.org/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.5-6DB33F?style=flat-square&logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![Lucene](https://img.shields.io/badge/Apache%20Lucene-9.12-D22128?style=flat-square&logo=apache&logoColor=white)](https://lucene.apache.org/)
@@ -156,6 +157,7 @@ java -jar book-server/target/book-server-0.1.0-SNAPSHOT.jar
   3. 恢复为 `int step = chunkSize - overlap;` 后重新执行同一命令，测试恢复全绿。
 - **基础质量检查与 CI**：
   - **基础检查**：Maven Checkstyle（规则见 [config/checkstyle/checkstyle.xml](config/checkstyle/checkstyle.xml)，0 违例门禁）+ Maven Enforcer（强制 JDK ≥ 21、Maven ≥ 3.9 及 `book-plugin-pdf` 封禁宿主依赖），执行 `mvn -B verify` 自动校验；
+  - **Java 单元测试覆盖率**：执行 `mvn -B verify` 后，`book-spi`、`book-rag`、`book-server` 和 `book-plugin-pdf` 的报告位于各自的 `target/site/jacoco/`。也可在 PR 或 `main` 的 Actions 运行页面下载 `jacoco-coverage`，打开对应模块的 `index.html`。顶部徽章显示 `main` 上这四个模块按代码行数汇总的覆盖率。
   - **CI 配置**：[.github/workflows/ci.yml](.github/workflows/ci.yml)，自动执行 `Frontend Build & Test` → `Backend Build, Checkstyle, Enforcer, Tests & Release Package` → `Start extracted ZIP on ubuntu-latest & windows-latest`（四项全链路冒烟）；
   - **真实绿色运行记录**：最新 `main` 全套 4 项跨平台构建与双系统解压启动冒烟运行记录 [Run #46856300097](https://github.com/LosAveRoad/BookMind/actions/runs/46856300097)（含离线中文搜「寿司」跨语言向量冒烟）及 PR #13 审查复核记录 [Run #46602549805](https://github.com/LosAveRoad/BookMind/actions/runs/46602549805)（[全部 CI 记录](https://github.com/LosAveRoad/BookMind/actions)）。
 
