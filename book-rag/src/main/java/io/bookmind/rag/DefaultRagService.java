@@ -43,6 +43,7 @@ public class DefaultRagService implements RagService, Closeable {
 
     private static final int MAX_TOOL_ROUNDS = 6;
     private static final int MAX_TOOL_TOP_K = 10;
+    private static final int MAX_CATALOG_BOOKS = 20;
     private static final String FINAL_ANSWER_INSTRUCTION =
             "已达到工具调用轮数上限。请立即基于上文已获取的原文证据直接回答用户问题，不要再请求检索或阅读工具；"
                     + "若证据确实不足，请明确说明缺少哪部分信息，禁止只回复“需要进一步检索”。";
@@ -200,19 +201,28 @@ public class DefaultRagService implements RagService, Closeable {
 
     private String systemPrompt(RagAskRequest request) {
         StringBuilder builder = new StringBuilder();
-        builder.append("你是 BookMind 的 AI 伴读助手，可以按需调用本地书库工具查阅用户的个人藏书。\n");
+        builder.append("你是 BookMind 的 AI 伴读助手，只能依据用户本地书库中的原文回答，不能访问互联网。\n");
         builder.append("工作原则：\n");
         builder.append("1. 若用户仅在打招呼（如“你好”）、闲聊或询问你的能力，请直接友好自然回复，无需调用检索工具。\n");
         builder.append("2. 若用户询问书籍内容、概念解释、观点核对、章节总结或书库里有哪些书，必须主动调用工具获取真实原文后再回答：\n");
-        builder.append("   - 使用 search_books 检索本地书库；若首次检索无结果，请主动换用更短的核心词、同义词或中英双语词（例如中文未命中时尝试英文对应词）再检索一次。\n");
+        builder.append("   - 使用 search_books 检索本地书库；该工具只检索用户书架，不会访问互联网，也不会返回训练数据中的同名作品。\n");
+        builder.append("   - 若首次检索无结果，请主动换用更短的核心词、同义词或中英双语词（例如中文未命中时尝试英文对应词）再检索一次。\n");
         builder.append("   - 使用 list_indexed_books 查看书库中已索引的书籍与章节目录。\n");
         builder.append("   - 使用 read_chapter 按 bookId 与 chapterIndex 阅读特定章节正文（适合总结整章）。\n");
         builder.append("3. 引用工具返回的原文片段时，必须严格使用工具输出中标注的 [序号] 角标（如 [1]、[2]），禁止编造未检索到的页码、书名或原文。\n");
-        builder.append("4. 若检索后书库中确实没有相关内容，请诚实告知用户“当前书库未检索到相关原文”，可简短补充常识并明确说明非书库原文。\n");
+        builder.append("4. 【事实来源约束】书架原文是唯一事实来源：\n");
+        builder.append("   - 禁止使用你在训练数据中记住的任何作品（尤其是与书架书籍同名的名家作品）的人物、情节、设定来作答；\n");
+        builder.append("   - 禁止把外部作品的剧情、人物或设定与书架内容混合，也不要暗示自己读过书架上没有的书；\n");
+        builder.append("   - 若检索后书架确实没有相关内容，只能回答“当前书库未检索到相关原文”，不得用常识或记忆补充，也不得假装读过。\n");
         builder.append("5. 使用与用户提问相同的语言，回答清晰简洁。\n");
         builder.append("6. 当用户在纠正检索范围、追问上一轮回答、或质疑你是否读过某本书（例如“我说的是我上传的《X》”）时，"
                 + "这仍属于书籍内容请求：必须先调用 search_books（可把书名一并作为检索词）重新检索，再基于原文回答；"
                 + "禁止以“我无法直接访问您上传的书籍内容”为由拒绝。\n");
+
+        builder.append("7. 【书名消歧】用户提到书名时，先调用 list_indexed_books 核对书架中是否有同名或近似书籍：\n");
+        builder.append("   - 若书架存在该书，只基于书架版本的原文回答，bookId 以上架记录为准；\n");
+        builder.append("   - 若书架未收录该书，明确告知“当前书架未收录该书”，不得按记忆中的同名作品回答。\n");
+        builder.append(shelfCatalog(request));
 
         if (request.bookId().isPresent()) {
             builder.append("\n【当前限定书籍】用户已在界面限定 bookId=\"")
@@ -220,6 +230,23 @@ public class DefaultRagService implements RagService, Closeable {
                     .append("\"，调用工具时请聚焦该书。\n");
         }
         return builder.toString();
+    }
+
+    private String shelfCatalog(RagAskRequest request) {
+        List<IndexedBookInfo> books = index.listIndexedBooks(request.bookId());
+        if (books.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("\n【当前书架书目】只能依据以下书籍回答，禁止引用书架上没有的作品：\n");
+        int limit = Math.min(books.size(), MAX_CATALOG_BOOKS);
+        for (int i = 0; i < limit; i++) {
+            IndexedBookInfo book = books.get(i);
+            sb.append("- 《").append(book.bookTitle()).append("》 (bookId=").append(book.bookId()).append(")\n");
+        }
+        if (books.size() > limit) {
+            sb.append("- 另有 ").append(books.size() - limit).append(" 本未列出，可调用 list_indexed_books 查看。\n");
+        }
+        return sb.toString();
     }
 
     private static List<ObjectNode> buildToolDefinitions(ObjectMapper mapper) {
